@@ -283,6 +283,27 @@
   .model-watch-target { max-width: 100% !important; min-width: 0 !important; white-space: normal !important; overflow-wrap: anywhere !important; }
 }
 
+/* Current model priorities: a descriptive shortlist view, never a selection gate. */
+.daily-priorities { border-top:4px solid #168578; }
+.daily-priority-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:20px; }
+.daily-priority-heading h2 { margin:0 0 10px; }
+.daily-priority-heading p { max-width:780px; }
+.daily-priority-heading label { display:grid; gap:6px; min-width:230px; }
+.daily-priority-heading select { max-width:100%; padding:10px; border-radius:8px; color:inherit; background:#132c3b; border:1px solid #436174; }
+.daily-priority-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; }
+.daily-priority-card { position:relative; padding:20px; border:1px solid #436174; background:rgba(13,37,51,.94); border-radius:14px; color:#edf6fb; min-width:0; }
+.daily-priority-card h3 { padding-right:35px; margin:10px 0; font-size:21px; }
+.daily-priority-card a { color:#a8e9db; }
+.daily-priority-rank { position:absolute; right:16px; top:16px; background:#146e62; border-radius:50%; width:28px; height:28px; display:grid; place-items:center; font-weight:700; }
+.daily-priority-status { font-size:12px; color:#b7d5e3; padding-right:30px; }
+.daily-priority-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+.daily-priority-metrics span { display:grid; font-size:11px; color:#c1d5df; }
+.daily-priority-metrics strong { color:white; font-size:19px; }
+.daily-priority-explanation { font-size:13px; overflow-wrap:anywhere; }
+.daily-priority-link { display:inline-block; margin-top:8px; font-size:13px; }
+.daily-priority-empty { grid-column:1/-1; padding:18px; border:1px dashed #688494; border-radius:12px; }
+@media(max-width:900px){.daily-priority-grid{grid-template-columns:1fr}.daily-priority-heading{display:block}.daily-priority-heading label{margin:16px 0;min-width:0}.daily-priority-heading select{width:100%}}
+
 </style><script data-racing-inline="racing-store.js">
 /* A single immutable, hash-checked snapshot for tables, cards and notifications. */
 (() => {
@@ -395,8 +416,48 @@
     }
     return [...selected.values()].sort((a,b)=>ukDate(a.race_start_utc||a.race_datetime)-ukDate(b.race_start_utc||b.race_datetime));
   }
+  function dailyBackPriorities(payload, mode='chance', now=new Date(), limit=3, betType='all'){
+    const day=d=>new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'}).format(d);
+    const number=v=>{if(v==null||v==='')return null;const x=Number(v);return Number.isFinite(x)?x:null;};
+    const identity=r=>`${ukDate(r.race_start_utc||r.race_datetime).getTime()}|${String(r.course||'').trim().toLowerCase()}|${String(r.horse||'').trim().toLowerCase()}`;
+    const model=new Map((payload?.model_shortlist_rows||[]).map(r=>[identity(r),r]));
+    const rows=currentShortlistRows(payload,now).filter(r=>r.run_id===payload.run_id).map(r=>({...model.get(identity(r)),...r}));
+    const candidates=[];
+    for(const r of rows){
+      const start=ukDate(r.race_start_utc||r.race_datetime);
+      if(!Number.isFinite(+start)||day(start)!==day(now)||/lay/i.test(String(r.route||''))
+          ||r.non_runner||r.field_changed_after_model||r.input_universe_verified===false)continue;
+      const eachWay=/e\/w|each way|\bew\b/i.test(String(r.route||''));
+      if((betType==='ew'&&!eachWay)||(betType==='win'&&eachWay))continue;
+      const odds=number(r.model_odds),published=number(r.model_win_probability);
+      const p=odds>1?1/odds:published>0&&published<1?published:null;
+      if(p==null)continue;
+      const price=number(r.price??r.bookie_odds),ev=price>1?p*price-1:null;
+      const state=decisionState(r,now);
+      candidates.push({...r,execution_status:state.execution_status,execution_reason:state.execution_reason,
+        priority_win_probability:p,priority_win_ev:ev,priority_price_edge_pp:price>1?100*(p-1/price):null});
+    }
+    // One declared measure at a time; no invented ensemble score or new bets.
+    candidates.sort((a,b)=>{
+      const av=mode==='value'?a.priority_win_ev:a.priority_win_probability;
+      const bv=mode==='value'?b.priority_win_ev:b.priority_win_probability;
+      return (bv??-Infinity)-(av??-Infinity)
+        ||b.priority_win_probability-a.priority_win_probability
+        ||ukDate(a.race_start_utc||a.race_datetime)-ukDate(b.race_start_utc||b.race_datetime)
+        ||String(a.horse).localeCompare(String(b.horse));
+    });
+    const races=new Set(),out=[];
+    for(const row of candidates){
+      if(mode==='value'&&!(row.priority_win_ev>0))continue;
+      const race=`${ukDate(row.race_start_utc||row.race_datetime).getTime()}|${String(row.course||'').trim().toLowerCase()}`;
+      if(races.has(race))continue;
+      races.add(race);out.push(row);
+      if(out.length>=Math.max(1,Number(limit)||3))break;
+    }
+    return out;
+  }
   const ready=refresh();ready.catch(()=>{});
-  window.RacingStore={ready,refresh,get snapshot(){return snapshot;},get error(){return error;},ukDate,decisionState,isModelSelection,currentShortlistRows,
+  window.RacingStore={ready,refresh,get snapshot(){return snapshot;},get error(){return error;},ukDate,decisionState,isModelSelection,currentShortlistRows,dailyBackPriorities,
     async get(name){
       const pinned=snapshot||await refresh();
       if(Object.hasOwn(pinned.data,name))return pinned.data[name];
@@ -518,7 +579,7 @@
       <td>2nd · 438</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔</span></span><span class="fit-chip fit-good"><b>C</b><span>✔</span></span><span class="fit-chip fit-good"><b>F</b><span>✔✔</span></span></div></td>
       <td>50.8%</td>
-      <td><div class="model-view-cell">⚠️ One-Dimensional 🧱 Polytrack proven 📘 ATR+ 🧠 Model-history +0% (n=11, avg 5.49) context-edge context-connection context-fitness</div></td>
+      <td><div class="model-view-cell">📘 ATR+ 🧱 Polytrack proven ⚠️ One-Dimensional 🧠 Model-history +0% (n=11, avg 5.49) context-edge context-connection context-fitness</div></td>
     </tr>
     <tr>
       <td>4</td>
@@ -542,7 +603,7 @@
       <td>4th · 379</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔</span></span><span class="fit-chip fit-good"><b>C</b><span>✔</span></span><span class="fit-chip fit-good"><b>F</b><span>✔✔</span></span></div></td>
       <td>27.3%</td>
-      <td><div class="model-view-cell">🧱 Polytrack proven 📘 ATR 🧠 Model-history +0% (n=3, avg 4.72) context-trip</div></td>
+      <td><div class="model-view-cell">📘 ATR 🧱 Polytrack proven 🧠 Model-history +0% (n=3, avg 4.72) context-trip</div></td>
     </tr>
     <tr>
       <td>2</td>
@@ -770,10 +831,10 @@
       <td>💰</td>
       <td>🎯 Proven Conditions 📘 ATR 🧠 Model-history +1% (n=3, avg 6.72) context-trip-risk</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>5</td>
       <td>True</td>
       <td>6.0</td>
@@ -889,17 +950,17 @@
       <td>+4.5%</td>
       <td>ATR 1</td>
       <td></td>
-      <td>⚠️ One-Dimensional 🧱 Polytrack proven 📘 ATR+ 🧠 Model-history +0% (n=11, avg 5.49) context-edge context-connection context-fitness</td>
+      <td>📘 ATR+ 🧱 Polytrack proven ⚠️ One-Dimensional 🧠 Model-history +0% (n=11, avg 5.49) context-edge context-connection context-fitness</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>5</td>
       <td>True</td>
       <td>6.0</td>
       <td>[{'stage': 'base_categories', 'score': 379.1169}, {'stage': 'pre_course_rules', 'score': 379.1169}, {'stage': 'post_course_rules', 'score': 380.6402}, {'stage': 'pre_model_history', 'score': 407.1858}, {'stage': 'post_model_history', 'score': 409.0787}, {'stage': 'post_generic_overlay', 'score': 409.0787}, {'stage': 'recent_trend_refinement', 'trend_delta': 0.06, 'score': 433.6234}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 1.0168, 'delta': 4.4091, 'score': 438.0325, 'positive_families': ['connection', 'fitness'], 'negative_families': [], 'evidence': 'fresh-yard A/E edge +0.016 (77); rider-yard A/E +0.019 (64)'}, {'stage': 'world_context_final', 'score': 438.0325}]</td>
-      <td>{'recent_form_normalized': 0.5095238095238095, 'official_rating_normalized': 0.3151531370959961, 'class_decay_normalized': 0.5632726165377112, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.28580168066681305, 'form': 0.5044579533941236, 'market': 0.04873737373737373, 'connections': 0.34765625, 'raw': 0.5898845887210342}, 'horse': 'Assail', 'trainer': 'T: D M Simcock', 'jockey': 'J: L Morris', 'going_suitability': 0.2759436139156801, 'distance_suitability': 0.30038505612730243, 'class_suitability': 0.27160594491526485, 'suitability_score': 0.28580168066681305, 'form_score': 0.5044579533941236, 'past_perf_score': 0.2570047116287495, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.5620869114212041, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['⚠️ One-Dimensional', '🧱 Polytrack proven', '📘 ATR+', '🧠 Model-history +0% (n=11, avg 5.49)'], 'model_hist_n': 11, 'model_hist_avg': 5.49, 'model_hist_mult': 1.0046, 'atr_score_adj': 0.045, 'atr_confidence': 1.0, 'atr_flags': 'ATR 1st pick', 'handicap_status': 'well', 'handicap_evidence': '2 competitive comparable run(s) from at least 3 lb above today's OR', 'composite_score_pre_save': 409.0786738493844, 'trend_delta': 0.06, 'final_composite_score': 438.0325, 'world_context_adjustment_pct': 1.0168, 'world_context_evidence': 'fresh-yard A/E edge +0.016 (77); rider-yard A/E +0.019 (64)'}</td>
+      <td>{'recent_form_normalized': 0.5095238095238095, 'official_rating_normalized': 0.3151531370959961, 'class_decay_normalized': 0.5632726165377112, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.28580168066681305, 'form': 0.5044579533941236, 'market': 0.04873737373737373, 'connections': 0.34765625, 'raw': 0.5898845887210342}, 'horse': 'Assail', 'trainer': 'T: D M Simcock', 'jockey': 'J: L Morris', 'going_suitability': 0.2759436139156801, 'distance_suitability': 0.30038505612730243, 'class_suitability': 0.27160594491526485, 'suitability_score': 0.28580168066681305, 'form_score': 0.5044579533941236, 'past_perf_score': 0.2570047116287495, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.5620869114212041, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['📘 ATR+', '🧱 Polytrack proven', '⚠️ One-Dimensional', '🧠 Model-history +0% (n=11, avg 5.49)'], 'model_hist_n': 11, 'model_hist_avg': 5.49, 'model_hist_mult': 1.0046, 'atr_score_adj': 0.045, 'atr_confidence': 1.0, 'atr_flags': 'ATR 1st pick', 'handicap_status': 'well', 'handicap_evidence': '2 competitive comparable run(s) from at least 3 lb above today's OR', 'composite_score_pre_save': 409.0786738493844, 'trend_delta': 0.06, 'final_composite_score': 438.0325, 'world_context_adjustment_pct': 1.0168, 'world_context_evidence': 'fresh-yard A/E edge +0.016 (77); rider-yard A/E +0.019 (64)'}</td>
       <td>5</td>
       <td>5</td>
       <td>active_and_total</td>
@@ -1012,10 +1073,10 @@
       <td></td>
       <td>🧱 Polytrack proven 🧠 Model-history +3% (n=10, avg 6.94) context-fitness-risk</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>5</td>
       <td>True</td>
       <td>5.0</td>
@@ -1131,17 +1192,17 @@
       <td>+2.0%</td>
       <td>ATR 3</td>
       <td></td>
-      <td>🧱 Polytrack proven 📘 ATR 🧠 Model-history +0% (n=3, avg 4.72) context-trip</td>
+      <td>📘 ATR 🧱 Polytrack proven 🧠 Model-history +0% (n=3, avg 4.72) context-trip</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>5</td>
       <td>True</td>
       <td>6.0</td>
       <td>[{'stage': 'base_categories', 'score': 347.3213}, {'stage': 'pre_course_rules', 'score': 347.3213}, {'stage': 'post_course_rules', 'score': 348.7168}, {'stage': 'pre_model_history', 'score': 357.4542}, {'stage': 'post_model_history', 'score': 357.4542}, {'stage': 'post_generic_overlay', 'score': 357.4542}, {'stage': 'recent_trend_refinement', 'trend_delta': 0.06, 'score': 378.9015}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 378.9015, 'positive_families': ['trip'], 'negative_families': [], 'evidence': 'optimal trip 100%'}, {'stage': 'world_context_final', 'score': 378.9015}]</td>
-      <td>{'recent_form_normalized': 0.3631972789115646, 'official_rating_normalized': 0.374391629861201, 'class_decay_normalized': 0.4054595418733416, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.250119739671368, 'form': 0.43596468374583874, 'market': 0.02981481481481482, 'connections': 0.34765625, 'raw': 0.5824906268345049}, 'horse': 'Wyld Bill', 'trainer': 'T: Gihan Arnolda', 'jockey': 'J: Laura Pearson', 'going_suitability': 0.31366982656699605, 'distance_suitability': 0.23633934676628945, 'class_suitability': 0.18846279845461142, 'suitability_score': 0.250119739671368, 'form_score': 0.43596468374583874, 'past_perf_score': 0.17868026795781652, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.4592917106925133, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🧱 Polytrack proven', '📘 ATR', '🧠 Model-history +0% (n=3, avg 4.72)'], 'model_hist_n': 3, 'model_hist_avg': 4.72, 'model_hist_mult': 1.0, 'atr_score_adj': 0.02, 'atr_confidence': 0.15, 'atr_flags': 'ATR 3rd pick', 'handicap_status': 'neutral', 'handicap_evidence': '6 comparable rated run(s); no strong positive or negative mark evidence', 'composite_score_pre_save': 357.4542031071286, 'trend_delta': 0.06, 'final_composite_score': 378.9015, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': 'optimal trip 100%'}</td>
+      <td>{'recent_form_normalized': 0.3631972789115646, 'official_rating_normalized': 0.374391629861201, 'class_decay_normalized': 0.4054595418733416, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.250119739671368, 'form': 0.43596468374583874, 'market': 0.02981481481481482, 'connections': 0.34765625, 'raw': 0.5824906268345049}, 'horse': 'Wyld Bill', 'trainer': 'T: Gihan Arnolda', 'jockey': 'J: Laura Pearson', 'going_suitability': 0.31366982656699605, 'distance_suitability': 0.23633934676628945, 'class_suitability': 0.18846279845461142, 'suitability_score': 0.250119739671368, 'form_score': 0.43596468374583874, 'past_perf_score': 0.17868026795781652, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.4592917106925133, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['📘 ATR', '🧱 Polytrack proven', '🧠 Model-history +0% (n=3, avg 4.72)'], 'model_hist_n': 3, 'model_hist_avg': 4.72, 'model_hist_mult': 1.0, 'atr_score_adj': 0.02, 'atr_confidence': 0.15, 'atr_flags': 'ATR 3rd pick', 'handicap_status': 'neutral', 'handicap_evidence': '6 comparable rated run(s); no strong positive or negative mark evidence', 'composite_score_pre_save': 357.4542031071286, 'trend_delta': 0.06, 'final_composite_score': 378.9015, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': 'optimal trip 100%'}</td>
       <td>5</td>
       <td>5</td>
       <td>active_and_total</td>
@@ -1254,10 +1315,10 @@
       <td>✖️</td>
       <td>🧠 Model-history +1% (n=15, avg 5.53) context-trip</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>5</td>
       <td>True</td>
       <td>6.0</td>

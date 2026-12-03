@@ -214,8 +214,48 @@
     }
     return [...selected.values()].sort((a,b)=>ukDate(a.race_start_utc||a.race_datetime)-ukDate(b.race_start_utc||b.race_datetime));
   }
+  function dailyBackPriorities(payload, mode='chance', now=new Date(), limit=3, betType='all'){
+    const day=d=>new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'}).format(d);
+    const number=v=>{if(v==null||v==='')return null;const x=Number(v);return Number.isFinite(x)?x:null;};
+    const identity=r=>`${ukDate(r.race_start_utc||r.race_datetime).getTime()}|${String(r.course||'').trim().toLowerCase()}|${String(r.horse||'').trim().toLowerCase()}`;
+    const model=new Map((payload?.model_shortlist_rows||[]).map(r=>[identity(r),r]));
+    const rows=currentShortlistRows(payload,now).filter(r=>r.run_id===payload.run_id).map(r=>({...model.get(identity(r)),...r}));
+    const candidates=[];
+    for(const r of rows){
+      const start=ukDate(r.race_start_utc||r.race_datetime);
+      if(!Number.isFinite(+start)||day(start)!==day(now)||/lay/i.test(String(r.route||''))
+          ||r.non_runner||r.field_changed_after_model||r.input_universe_verified===false)continue;
+      const eachWay=/e\/w|each way|\bew\b/i.test(String(r.route||''));
+      if((betType==='ew'&&!eachWay)||(betType==='win'&&eachWay))continue;
+      const odds=number(r.model_odds),published=number(r.model_win_probability);
+      const p=odds>1?1/odds:published>0&&published<1?published:null;
+      if(p==null)continue;
+      const price=number(r.price??r.bookie_odds),ev=price>1?p*price-1:null;
+      const state=decisionState(r,now);
+      candidates.push({...r,execution_status:state.execution_status,execution_reason:state.execution_reason,
+        priority_win_probability:p,priority_win_ev:ev,priority_price_edge_pp:price>1?100*(p-1/price):null});
+    }
+    // One declared measure at a time; no invented ensemble score or new bets.
+    candidates.sort((a,b)=>{
+      const av=mode==='value'?a.priority_win_ev:a.priority_win_probability;
+      const bv=mode==='value'?b.priority_win_ev:b.priority_win_probability;
+      return (bv??-Infinity)-(av??-Infinity)
+        ||b.priority_win_probability-a.priority_win_probability
+        ||ukDate(a.race_start_utc||a.race_datetime)-ukDate(b.race_start_utc||b.race_datetime)
+        ||String(a.horse).localeCompare(String(b.horse));
+    });
+    const races=new Set(),out=[];
+    for(const row of candidates){
+      if(mode==='value'&&!(row.priority_win_ev>0))continue;
+      const race=`${ukDate(row.race_start_utc||row.race_datetime).getTime()}|${String(row.course||'').trim().toLowerCase()}`;
+      if(races.has(race))continue;
+      races.add(race);out.push(row);
+      if(out.length>=Math.max(1,Number(limit)||3))break;
+    }
+    return out;
+  }
   const ready=refresh();ready.catch(()=>{});
-  window.RacingStore={ready,refresh,get snapshot(){return snapshot;},get error(){return error;},ukDate,decisionState,isModelSelection,currentShortlistRows,
+  window.RacingStore={ready,refresh,get snapshot(){return snapshot;},get error(){return error;},ukDate,decisionState,isModelSelection,currentShortlistRows,dailyBackPriorities,
     async get(name){
       const pinned=snapshot||await refresh();
       if(Object.hasOwn(pinned.data,name))return pinned.data[name];

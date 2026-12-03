@@ -283,6 +283,27 @@
   .model-watch-target { max-width: 100% !important; min-width: 0 !important; white-space: normal !important; overflow-wrap: anywhere !important; }
 }
 
+/* Current model priorities: a descriptive shortlist view, never a selection gate. */
+.daily-priorities { border-top:4px solid #168578; }
+.daily-priority-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:20px; }
+.daily-priority-heading h2 { margin:0 0 10px; }
+.daily-priority-heading p { max-width:780px; }
+.daily-priority-heading label { display:grid; gap:6px; min-width:230px; }
+.daily-priority-heading select { max-width:100%; padding:10px; border-radius:8px; color:inherit; background:#132c3b; border:1px solid #436174; }
+.daily-priority-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; }
+.daily-priority-card { position:relative; padding:20px; border:1px solid #436174; background:rgba(13,37,51,.94); border-radius:14px; color:#edf6fb; min-width:0; }
+.daily-priority-card h3 { padding-right:35px; margin:10px 0; font-size:21px; }
+.daily-priority-card a { color:#a8e9db; }
+.daily-priority-rank { position:absolute; right:16px; top:16px; background:#146e62; border-radius:50%; width:28px; height:28px; display:grid; place-items:center; font-weight:700; }
+.daily-priority-status { font-size:12px; color:#b7d5e3; padding-right:30px; }
+.daily-priority-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+.daily-priority-metrics span { display:grid; font-size:11px; color:#c1d5df; }
+.daily-priority-metrics strong { color:white; font-size:19px; }
+.daily-priority-explanation { font-size:13px; overflow-wrap:anywhere; }
+.daily-priority-link { display:inline-block; margin-top:8px; font-size:13px; }
+.daily-priority-empty { grid-column:1/-1; padding:18px; border:1px dashed #688494; border-radius:12px; }
+@media(max-width:900px){.daily-priority-grid{grid-template-columns:1fr}.daily-priority-heading{display:block}.daily-priority-heading label{margin:16px 0;min-width:0}.daily-priority-heading select{width:100%}}
+
 </style><script data-racing-inline="racing-store.js">
 /* A single immutable, hash-checked snapshot for tables, cards and notifications. */
 (() => {
@@ -395,8 +416,48 @@
     }
     return [...selected.values()].sort((a,b)=>ukDate(a.race_start_utc||a.race_datetime)-ukDate(b.race_start_utc||b.race_datetime));
   }
+  function dailyBackPriorities(payload, mode='chance', now=new Date(), limit=3, betType='all'){
+    const day=d=>new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'}).format(d);
+    const number=v=>{if(v==null||v==='')return null;const x=Number(v);return Number.isFinite(x)?x:null;};
+    const identity=r=>`${ukDate(r.race_start_utc||r.race_datetime).getTime()}|${String(r.course||'').trim().toLowerCase()}|${String(r.horse||'').trim().toLowerCase()}`;
+    const model=new Map((payload?.model_shortlist_rows||[]).map(r=>[identity(r),r]));
+    const rows=currentShortlistRows(payload,now).filter(r=>r.run_id===payload.run_id).map(r=>({...model.get(identity(r)),...r}));
+    const candidates=[];
+    for(const r of rows){
+      const start=ukDate(r.race_start_utc||r.race_datetime);
+      if(!Number.isFinite(+start)||day(start)!==day(now)||/lay/i.test(String(r.route||''))
+          ||r.non_runner||r.field_changed_after_model||r.input_universe_verified===false)continue;
+      const eachWay=/e\/w|each way|\bew\b/i.test(String(r.route||''));
+      if((betType==='ew'&&!eachWay)||(betType==='win'&&eachWay))continue;
+      const odds=number(r.model_odds),published=number(r.model_win_probability);
+      const p=odds>1?1/odds:published>0&&published<1?published:null;
+      if(p==null)continue;
+      const price=number(r.price??r.bookie_odds),ev=price>1?p*price-1:null;
+      const state=decisionState(r,now);
+      candidates.push({...r,execution_status:state.execution_status,execution_reason:state.execution_reason,
+        priority_win_probability:p,priority_win_ev:ev,priority_price_edge_pp:price>1?100*(p-1/price):null});
+    }
+    // One declared measure at a time; no invented ensemble score or new bets.
+    candidates.sort((a,b)=>{
+      const av=mode==='value'?a.priority_win_ev:a.priority_win_probability;
+      const bv=mode==='value'?b.priority_win_ev:b.priority_win_probability;
+      return (bv??-Infinity)-(av??-Infinity)
+        ||b.priority_win_probability-a.priority_win_probability
+        ||ukDate(a.race_start_utc||a.race_datetime)-ukDate(b.race_start_utc||b.race_datetime)
+        ||String(a.horse).localeCompare(String(b.horse));
+    });
+    const races=new Set(),out=[];
+    for(const row of candidates){
+      if(mode==='value'&&!(row.priority_win_ev>0))continue;
+      const race=`${ukDate(row.race_start_utc||row.race_datetime).getTime()}|${String(row.course||'').trim().toLowerCase()}`;
+      if(races.has(race))continue;
+      races.add(race);out.push(row);
+      if(out.length>=Math.max(1,Number(limit)||3))break;
+    }
+    return out;
+  }
   const ready=refresh();ready.catch(()=>{});
-  window.RacingStore={ready,refresh,get snapshot(){return snapshot;},get error(){return error;},ukDate,decisionState,isModelSelection,currentShortlistRows,
+  window.RacingStore={ready,refresh,get snapshot(){return snapshot;},get error(){return error;},ukDate,decisionState,isModelSelection,currentShortlistRows,dailyBackPriorities,
     async get(name){
       const pinned=snapshot||await refresh();
       if(Object.hasOwn(pinned.data,name))return pinned.data[name];
@@ -479,7 +540,7 @@
       </div>
     </header>
     <p class="reader-note"><strong>Quick read:</strong> Model odds are the calibrated 100% price used for final decisions. Raw odds are the independent score-only view. A bet still needs the available market price to meet the model's break-even price and the shortlist evidence gates.</p>
-    <section class="model-order-card" aria-labelledby="model-order-title"><div class="model-order-heading"><div><span class="model-order-kicker">At a glance</span><h2 id="model-order-title">Model finishing order</h2></div><div class="model-order-actions"><p><span class="model-stage-status" aria-live="polite">Seven model areas build the finishing order.</span> Horizontal separation reflects the final composite-score gap.</p><button class="model-race-replay" type="button" aria-label="Replay the model finishing-order animation">↻ Replay race</button></div></div><div class="model-track-scroll model-track-scroll-many"><div class="model-track" role="list" aria-label="Model ranking of 16 runners"><div class="finish-line" aria-hidden="true"><span>🏁</span></div><div class="model-lane" role="listitem"><div class="model-runner podium-1" data-horse-slug="larkins-lane" data-stage-positions="[30.1,38.02,45.95,68.15,68.15,68.15,84.0]" style="--track-position:84.00%;--race-quarter:25.50%;--race-mid:48.90%;--race-late:74.64%;--race-overshoot:84.55%" data-cloth="11"><a class="runner-card" href="#horse-larkins-lane" aria-label="1st: Larkins Lane"><span class="runner-rank">1st</span><span class="runner-copy"><strong>Larkins Lane</strong><span class="runner-numbers"><span>Real <b>15.00</b></span><span>Score <b>556</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+7.6</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+7</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner podium-2" data-horse-slug="mystery-decision" data-stage-positions="[24.94,43.89,53.36,71.55,71.55,71.55,82.53]" style="--track-position:82.53%;--race-quarter:25.13%;--race-mid:48.09%;--race-late:73.35%;--race-overshoot:83.08%" data-cloth="1"><a class="runner-card" href="#horse-mystery-decision" aria-label="2nd: Mystery Decision"><span class="runner-rank">2nd</span><span class="runner-copy"><strong>Mystery Decision</strong><span class="runner-numbers"><span>Real <b>10.00</b></span><span>Score <b>535</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+4.8</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+2.9</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner podium-3" data-horse-slug="mount-shenshan" data-stage-positions="[20.23,34.46,41.57,61.49,61.49,67.19,81.41]" style="--track-position:81.41%;--race-quarter:24.85%;--race-mid:47.48%;--race-late:72.36%;--race-overshoot:81.96%" data-cloth="5"><a class="runner-card" href="#horse-mount-shenshan" aria-label="3rd: Mount Shenshan"><span class="runner-rank">3rd</span><span class="runner-copy"><strong>Mount Shenshan</strong><span class="runner-numbers"><span>Real <b>4.00</b></span><span>Score <b>519</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+7</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>+2</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="its-not-over-yet" data-stage-positions="[25.01,34.51,44.02,62.27,62.27,62.27,81.27]" style="--track-position:81.27%;--race-quarter:24.82%;--race-mid:47.40%;--race-late:72.24%;--race-overshoot:81.82%" data-cloth="4"><a class="runner-card" href="#horse-its-not-over-yet" aria-label="4th: Its Not Over Yet"><span class="runner-rank">4th</span><span class="runner-copy"><strong>Its Not Over Yet</strong><span class="runner-numbers"><span>Real <b>15.00</b></span><span>Score <b>517</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+4.8</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="tudorista" data-stage-positions="[30.52,46.65,46.65,62.14,62.14,62.14,78.27]" style="--track-position:78.27%;--race-quarter:24.07%;--race-mid:45.75%;--race-late:69.60%;--race-overshoot:78.82%" data-cloth="14"><a class="runner-card" href="#horse-tudorista" aria-label="5th: Tudorista"><span class="runner-rank">5th</span><span class="runner-copy"><strong>Tudorista</strong><span class="runner-numbers"><span>Real <b>8.00</b></span><span>Score <b>474</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+7.6</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-2.5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+4.8</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="ersudaly" data-stage-positions="[16.31,26.61,26.61,46.4,53.82,53.82,74.43]" style="--track-position:74.43%;--race-quarter:23.11%;--race-mid:43.63%;--race-late:66.22%;--race-overshoot:74.98%" data-cloth="12"><a class="runner-card" href="#horse-ersudaly" aria-label="6th: Ersudaly"><span class="runner-rank">6th</span><span class="runner-copy"><strong>Ersudaly</strong><span class="runner-numbers"><span>Real <b>5.50</b></span><span>Score <b>419</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+4.8</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>+1.8</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="good-bye-milan" data-stage-positions="[15.89,35.66,35.66,54.65,54.65,54.65,74.43]" style="--track-position:74.43%;--race-quarter:23.11%;--race-mid:43.63%;--race-late:66.22%;--race-overshoot:74.98%" data-cloth="15"><a class="runner-card" href="#horse-good-bye-milan" aria-label="7th: Good Bye Milan"><span class="runner-rank">7th</span><span class="runner-copy"><strong>Good Bye Milan</strong><span class="runner-numbers"><span>Real <b>9.00</b></span><span>Score <b>419</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-7.6</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+4.8</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="star-cave" data-stage-positions="[16.86,27.72,27.72,58.13,58.13,58.13,70.72]" style="--track-position:70.72%;--race-quarter:22.18%;--race-mid:41.60%;--race-late:62.96%;--race-overshoot:71.27%" data-cloth="10"><a class="runner-card" href="#horse-star-cave" aria-label="8th: Star Cave"><span class="runner-rank">8th</span><span class="runner-copy"><strong>Star Cave</strong><span class="runner-numbers"><span>Real <b>11.00</b></span><span>Score <b>366</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-7.6</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+7</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+2.9</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="eaglewood" data-stage-positions="[16.71,27.42,27.42,47.98,47.98,47.98,69.4]" style="--track-position:69.40%;--race-quarter:21.85%;--race-mid:40.87%;--race-late:61.79%;--race-overshoot:69.95%" data-cloth="3"><a class="runner-card" href="#horse-eaglewood" aria-label="9th: Eaglewood"><span class="runner-rank">9th</span><span class="runner-copy"><strong>Eaglewood</strong><span class="runner-numbers"><span>Real <b>11.00</b></span><span>Score <b>347</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+4.8</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="kaylas-friend" data-stage-positions="[15.11,24.21,24.21,49.71,49.71,49.71,67.93]" style="--track-position:67.93%;--race-quarter:21.48%;--race-mid:40.06%;--race-late:60.50%;--race-overshoot:68.48%" data-cloth="2"><a class="runner-card" href="#horse-kaylas-friend" aria-label="10th: Kayla&#x27;s Friend"><span class="runner-rank">10th</span><span class="runner-copy"><strong>Kayla&#x27;s Friend</strong><span class="runner-numbers"><span>Real <b>19.00</b></span><span>Score <b>326</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-2.5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+7</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="scathach" data-stage-positions="[17.53,29.05,29.05,40.12,40.12,40.12,63.18]" style="--track-position:63.18%;--race-quarter:20.29%;--race-mid:37.45%;--race-late:56.31%;--race-overshoot:63.73%" data-cloth="17"><a class="runner-card" href="#horse-scathach" aria-label="11th: Scathach"><span class="runner-rank">11th</span><span class="runner-copy"><strong>Scathach</strong><span class="runner-numbers"><span>Real <b>15.00</b></span><span>Score <b>258</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+2.4</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="prophetess-miriam" data-stage-positions="[16.81,27.62,27.62,37.99,37.99,37.99,59.61]" style="--track-position:59.61%;--race-quarter:19.40%;--race-mid:35.49%;--race-late:53.18%;--race-overshoot:60.16%" data-cloth="13"><a class="runner-card" href="#horse-prophetess-miriam" aria-label="12th: Prophetess Miriam"><span class="runner-rank">12th</span><span class="runner-copy"><strong>Prophetess Miriam</strong><span class="runner-numbers"><span>Real <b>26.00</b></span><span>Score <b>207</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+2.4</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="tango-theatre" data-stage-positions="[16.71,27.42,27.42,37.7,37.7,37.7,59.12]" style="--track-position:59.12%;--race-quarter:19.28%;--race-mid:35.22%;--race-late:52.75%;--race-overshoot:59.67%" data-cloth="8"><a class="runner-card" href="#horse-tango-theatre" aria-label="13th: Tango Theatre"><span class="runner-rank">13th</span><span class="runner-copy"><strong>Tango Theatre</strong><span class="runner-numbers"><span>Real <b>151.00</b></span><span>Score <b>200</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+2.4</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="free-a-minute" data-stage-positions="[6.0,6.0,6.0,30.89,30.89,30.89,56.82]" style="--track-position:56.82%;--race-quarter:18.70%;--race-mid:33.95%;--race-late:50.72%;--race-overshoot:57.37%" data-cloth="16"><a class="runner-card" href="#horse-free-a-minute" aria-label="14th: Free A Minute"><span class="runner-rank">14th</span><span class="runner-copy"><strong>Free A Minute</strong><span class="runner-numbers"><span>Real <b>29.00</b></span><span>Score <b>167</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>-2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>-2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-7.6</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+4.8</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="hey-babbs" data-stage-positions="[16.15,26.29,26.29,36.03,36.03,36.03,56.33]" style="--track-position:56.33%;--race-quarter:18.58%;--race-mid:33.68%;--race-late:50.29%;--race-overshoot:56.88%" data-cloth="7"><a class="runner-card" href="#horse-hey-babbs" aria-label="15th: Hey Babbs"><span class="runner-rank">15th</span><span class="runner-copy"><strong>Hey Babbs</strong><span class="runner-numbers"><span>Real <b>26.00</b></span><span>Score <b>160</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+2.4</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="fervida" data-stage-positions="[15.88,25.76,25.76,35.24,35.24,35.24,55.0]" style="--track-position:55.00%;--race-quarter:18.25%;--race-mid:32.95%;--race-late:49.12%;--race-overshoot:55.55%" data-cloth="18"><a class="runner-card" href="#horse-fervida" aria-label="16th: Fervida"><span class="runner-rank">16th</span><span class="runner-copy"><strong>Fervida</strong><span class="runner-numbers"><span>Real <b>23.00</b></span><span>Score <b>141</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-7.6</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+2.4</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div></div></div><p class="model-order-note">The spacing is a score comparison, not a prediction of winning distances.</p></section>
+    <section class="model-order-card" aria-labelledby="model-order-title"><div class="model-order-heading"><div><span class="model-order-kicker">At a glance</span><h2 id="model-order-title">Model finishing order</h2></div><div class="model-order-actions"><p><span class="model-stage-status" aria-live="polite">Seven model areas build the finishing order.</span> Horizontal separation reflects the final composite-score gap.</p><button class="model-race-replay" type="button" aria-label="Replay the model finishing-order animation">↻ Replay race</button></div></div><div class="model-track-scroll model-track-scroll-many"><div class="model-track" role="list" aria-label="Model ranking of 16 runners"><div class="finish-line" aria-hidden="true"><span>🏁</span></div><div class="model-lane" role="listitem"><div class="model-runner podium-1" data-horse-slug="larkins-lane" data-stage-positions="[30.1,38.02,45.95,68.15,68.15,68.15,84.0]" style="--track-position:84.00%;--race-quarter:25.50%;--race-mid:48.90%;--race-late:74.64%;--race-overshoot:84.55%" data-cloth="11"><a class="runner-card" href="#horse-larkins-lane" aria-label="1st: Larkins Lane"><span class="runner-rank">1st</span><span class="runner-copy"><strong>Larkins Lane</strong><span class="runner-numbers"><span>Real <b>13.00</b></span><span>Score <b>556</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+7.6</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+7</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner podium-2" data-horse-slug="mystery-decision" data-stage-positions="[24.94,43.89,53.36,71.55,71.55,71.55,82.53]" style="--track-position:82.53%;--race-quarter:25.13%;--race-mid:48.09%;--race-late:73.35%;--race-overshoot:83.08%" data-cloth="1"><a class="runner-card" href="#horse-mystery-decision" aria-label="2nd: Mystery Decision"><span class="runner-rank">2nd</span><span class="runner-copy"><strong>Mystery Decision</strong><span class="runner-numbers"><span>Real <b>9.00</b></span><span>Score <b>535</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+4.8</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+2.9</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner podium-3" data-horse-slug="mount-shenshan" data-stage-positions="[20.23,34.46,41.57,61.49,61.49,67.19,81.41]" style="--track-position:81.41%;--race-quarter:24.85%;--race-mid:47.48%;--race-late:72.36%;--race-overshoot:81.96%" data-cloth="5"><a class="runner-card" href="#horse-mount-shenshan" aria-label="3rd: Mount Shenshan"><span class="runner-rank">3rd</span><span class="runner-copy"><strong>Mount Shenshan</strong><span class="runner-numbers"><span>Real <b>4.00</b></span><span>Score <b>519</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+7</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>+2</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="its-not-over-yet" data-stage-positions="[25.01,34.51,44.02,62.27,62.27,62.27,81.27]" style="--track-position:81.27%;--race-quarter:24.82%;--race-mid:47.40%;--race-late:72.24%;--race-overshoot:81.82%" data-cloth="4"><a class="runner-card" href="#horse-its-not-over-yet" aria-label="4th: Its Not Over Yet"><span class="runner-rank">4th</span><span class="runner-copy"><strong>Its Not Over Yet</strong><span class="runner-numbers"><span>Real <b>13.00</b></span><span>Score <b>517</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+4.8</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="tudorista" data-stage-positions="[30.52,46.65,46.65,62.14,62.14,62.14,78.27]" style="--track-position:78.27%;--race-quarter:24.07%;--race-mid:45.75%;--race-late:69.60%;--race-overshoot:78.82%" data-cloth="14"><a class="runner-card" href="#horse-tudorista" aria-label="5th: Tudorista"><span class="runner-rank">5th</span><span class="runner-copy"><strong>Tudorista</strong><span class="runner-numbers"><span>Real <b>6.50</b></span><span>Score <b>474</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+7.6</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-2.5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+4.8</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="ersudaly" data-stage-positions="[16.31,26.61,26.61,46.4,53.82,53.82,74.43]" style="--track-position:74.43%;--race-quarter:23.11%;--race-mid:43.63%;--race-late:66.22%;--race-overshoot:74.98%" data-cloth="12"><a class="runner-card" href="#horse-ersudaly" aria-label="6th: Ersudaly"><span class="runner-rank">6th</span><span class="runner-copy"><strong>Ersudaly</strong><span class="runner-numbers"><span>Real <b>5.00</b></span><span>Score <b>419</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+4.8</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>+1.8</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="good-bye-milan" data-stage-positions="[15.89,35.66,35.66,54.65,54.65,54.65,74.43]" style="--track-position:74.43%;--race-quarter:23.11%;--race-mid:43.63%;--race-late:66.22%;--race-overshoot:74.98%" data-cloth="15"><a class="runner-card" href="#horse-good-bye-milan" aria-label="7th: Good Bye Milan"><span class="runner-rank">7th</span><span class="runner-copy"><strong>Good Bye Milan</strong><span class="runner-numbers"><span>Real <b>9.00</b></span><span>Score <b>419</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-7.6</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+4.8</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="star-cave" data-stage-positions="[16.86,27.72,27.72,58.13,58.13,58.13,70.72]" style="--track-position:70.72%;--race-quarter:22.18%;--race-mid:41.60%;--race-late:62.96%;--race-overshoot:71.27%" data-cloth="10"><a class="runner-card" href="#horse-star-cave" aria-label="8th: Star Cave"><span class="runner-rank">8th</span><span class="runner-copy"><strong>Star Cave</strong><span class="runner-numbers"><span>Real <b>10.00</b></span><span>Score <b>366</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-7.6</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+7</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+2.9</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="eaglewood" data-stage-positions="[16.71,27.42,27.42,47.98,47.98,47.98,69.4]" style="--track-position:69.40%;--race-quarter:21.85%;--race-mid:40.87%;--race-late:61.79%;--race-overshoot:69.95%" data-cloth="3"><a class="runner-card" href="#horse-eaglewood" aria-label="9th: Eaglewood"><span class="runner-rank">9th</span><span class="runner-copy"><strong>Eaglewood</strong><span class="runner-numbers"><span>Real <b>8.50</b></span><span>Score <b>347</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+4.8</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="kaylas-friend" data-stage-positions="[15.11,24.21,24.21,49.71,49.71,49.71,67.93]" style="--track-position:67.93%;--race-quarter:21.48%;--race-mid:40.06%;--race-late:60.50%;--race-overshoot:68.48%" data-cloth="2"><a class="runner-card" href="#horse-kaylas-friend" aria-label="10th: Kayla&#x27;s Friend"><span class="runner-rank">10th</span><span class="runner-copy"><strong>Kayla&#x27;s Friend</strong><span class="runner-numbers"><span>Real <b>19.00</b></span><span>Score <b>326</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-2.5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+7</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="scathach" data-stage-positions="[17.53,29.05,29.05,40.12,40.12,40.12,63.18]" style="--track-position:63.18%;--race-quarter:20.29%;--race-mid:37.45%;--race-late:56.31%;--race-overshoot:63.73%" data-cloth="17"><a class="runner-card" href="#horse-scathach" aria-label="11th: Scathach"><span class="runner-rank">11th</span><span class="runner-copy"><strong>Scathach</strong><span class="runner-numbers"><span>Real <b>12.00</b></span><span>Score <b>258</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+2.4</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="prophetess-miriam" data-stage-positions="[16.81,27.62,27.62,37.99,37.99,37.99,59.61]" style="--track-position:59.61%;--race-quarter:19.40%;--race-mid:35.49%;--race-late:53.18%;--race-overshoot:60.16%" data-cloth="13"><a class="runner-card" href="#horse-prophetess-miriam" aria-label="12th: Prophetess Miriam"><span class="runner-rank">12th</span><span class="runner-copy"><strong>Prophetess Miriam</strong><span class="runner-numbers"><span>Real <b>26.00</b></span><span>Score <b>207</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+2.4</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="tango-theatre" data-stage-positions="[16.71,27.42,27.42,37.7,37.7,37.7,59.12]" style="--track-position:59.12%;--race-quarter:19.28%;--race-mid:35.22%;--race-late:52.75%;--race-overshoot:59.67%" data-cloth="8"><a class="runner-card" href="#horse-tango-theatre" aria-label="13th: Tango Theatre"><span class="runner-rank">13th</span><span class="runner-copy"><strong>Tango Theatre</strong><span class="runner-numbers"><span>Real <b>151.00</b></span><span>Score <b>200</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+2.4</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="free-a-minute" data-stage-positions="[6.0,6.0,6.0,30.89,30.89,30.89,56.82]" style="--track-position:56.82%;--race-quarter:18.70%;--race-mid:33.95%;--race-late:50.72%;--race-overshoot:57.37%" data-cloth="16"><a class="runner-card" href="#horse-free-a-minute" aria-label="14th: Free A Minute"><span class="runner-rank">14th</span><span class="runner-copy"><strong>Free A Minute</strong><span class="runner-numbers"><span>Real <b>34.00</b></span><span>Score <b>167</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>-2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>-2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-7.6</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+4.8</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="hey-babbs" data-stage-positions="[16.15,26.29,26.29,36.03,36.03,36.03,56.33]" style="--track-position:56.33%;--race-quarter:18.58%;--race-mid:33.68%;--race-late:50.29%;--race-overshoot:56.88%" data-cloth="7"><a class="runner-card" href="#horse-hey-babbs" aria-label="15th: Hey Babbs"><span class="runner-rank">15th</span><span class="runner-copy"><strong>Hey Babbs</strong><span class="runner-numbers"><span>Real <b>26.00</b></span><span>Score <b>160</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-5</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+2.4</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div><div class="model-lane" role="listitem"><div class="model-runner" data-horse-slug="fervida" data-stage-positions="[15.88,25.76,25.76,35.24,35.24,35.24,55.0]" style="--track-position:55.00%;--race-quarter:18.25%;--race-mid:32.95%;--race-late:49.12%;--race-overshoot:55.55%" data-cloth="18"><a class="runner-card" href="#horse-fervida" aria-label="16th: Fervida"><span class="runner-rank">16th</span><span class="runner-copy"><strong>Fervida</strong><span class="runner-numbers"><span>Real <b>29.00</b></span><span>Score <b>141</b></span></span></span></a><span class="runner-evidence-trail"><span class="runner-evidence-chip" data-stage="1">🌦️ Going <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="2">↔️ Distance <b>+2.5</b></span><span class="runner-evidence-chip" data-stage="3">🏆 Class <b>-7.6</b></span><span class="runner-evidence-chip" data-stage="4">📈 Form &amp; history <b>+2.4</b></span><span class="runner-evidence-chip" data-stage="5">🤝 Connections <b>0</b></span><span class="runner-evidence-chip" data-stage="6">🎯 Race adjustments <b>0</b></span><span class="runner-evidence-chip" data-stage="7">🛡️ Data reliability <b>+5</b></span></span><span class="runner-horse" aria-hidden="true">🏇</span></div></div></div></div><p class="model-order-note">The spacing is a score comparison, not a prediction of winning distances.</p></section>
     <div class="table-shell"><table border="1" class="dataframe racecard-table" id="racecard-table">
   <thead>
     <tr style="text-align: right;">
@@ -499,193 +560,193 @@
     <tr>
       <td>11</td>
       <td><span id="horse-larkins-lane" class="horse-anchor-target">Larkins Lane</span></td>
-      <td>15.00</td>
-      <td>11.92</td>
+      <td>13.00</td>
+      <td>11.62</td>
       <td>7.38</td>
-      <td><span class="edge-pill edge-positive">+1.7pp</span></td>
+      <td><span class="edge-pill edge-positive">+0.9pp</span></td>
       <td>1st · 556</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔✔✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔</span></span><span class="fit-chip fit-good"><b>C</b><span>✔</span></span><span class="fit-chip fit-good"><b>F</b><span>✔✔✔</span></span></div></td>
-      <td>41.4%</td>
-      <td><div class="model-view-cell">🎯 Proven Conditions 🧱 Course jumping fit 🧠 Model-history +1% (n=11, avg 6.04)</div></td>
+      <td>42.3%</td>
+      <td><div class="model-view-cell">🧱 Course jumping fit 🎯 Proven Conditions 🧠 Model-history +1% (n=11, avg 6.04)</div></td>
     </tr>
     <tr>
       <td>1</td>
       <td><span id="horse-mystery-decision" class="horse-anchor-target">Mystery Decision</span></td>
-      <td>10.00</td>
-      <td>10.44</td>
+      <td>9.00</td>
+      <td>10.34</td>
       <td>8.16</td>
-      <td><span class="edge-pill edge-negative">-0.4pp</span></td>
+      <td><span class="edge-pill edge-negative">-1.4pp</span></td>
       <td>2nd · 535</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔✔</span></span><span class="fit-chip fit-good"><b>C</b><span>✔</span></span><span class="fit-chip fit-good"><b>F</b><span>✔✔</span></span></div></td>
-      <td>45.9%</td>
-      <td><div class="model-view-cell">🏟️ Thurles proven 🎯 Proven Conditions 📘 ATR 🧱 Course jumping fit 🧠 Model-history +1% (n=4, avg 6.58) context-trip</div></td>
+      <td>46.2%</td>
+      <td><div class="model-view-cell">🧱 Course jumping fit 🏟️ Thurles proven 🎯 Proven Conditions 📘 ATR 🧠 Model-history +1% (n=4, avg 6.58) context-trip</div></td>
     </tr>
     <tr>
       <td>5</td>
       <td><span id="horse-mount-shenshan" class="horse-anchor-target">Mount Shenshan</span></td>
       <td>4.00</td>
-      <td>7.22</td>
-      <td>8.84</td>
-      <td><span class="edge-pill edge-negative">-11.1pp</span></td>
+      <td>7.49</td>
+      <td>8.85</td>
+      <td><span class="edge-pill edge-negative">-11.6pp</span></td>
       <td>3rd · 519</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔✔</span></span><span class="fit-chip fit-good"><b>C</b><span>✔</span></span><span class="fit-chip fit-good"><b>F</b><span>✔✔✔</span></span></div></td>
-      <td>59.0%</td>
-      <td><div class="model-view-cell">🎯 Proven Conditions 🧱 Course jumping fit 📘 ATR+ 🧠 Model-history +1% (n=18, avg 5.36) context-trip</div></td>
+      <td>57.7%</td>
+      <td><div class="model-view-cell">💰 Value · 🧱 Course jumping fit 🎯 Proven Conditions 📘 ATR+ 🧠 Model-history +1% (n=18, avg 5.36) context-trip</div></td>
     </tr>
     <tr>
       <td>4</td>
       <td><span id="horse-its-not-over-yet" class="horse-anchor-target">Its Not Over Yet</span></td>
-      <td>15.00</td>
-      <td>13.01</td>
+      <td>13.00</td>
+      <td>12.68</td>
       <td>8.92</td>
-      <td><span class="edge-pill edge-positive">+1.0pp</span></td>
+      <td><span class="edge-pill edge-positive">+0.2pp</span></td>
       <td>4th · 517</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔</span></span><span class="fit-chip fit-good"><b>C</b><span>✔</span></span><span class="fit-chip fit-good"><b>F</b><span>✔✔</span></span></div></td>
-      <td>38.7%</td>
-      <td><div class="model-view-cell">🎯 Proven Conditions 🧱 Course jumping fit 🧠 Model-history +2% (n=14, avg 6.58) context-trip</div></td>
+      <td>39.5%</td>
+      <td><div class="model-view-cell">🧱 Course jumping fit 🎯 Proven Conditions 🧠 Model-history +2% (n=14, avg 6.58) context-trip</div></td>
     </tr>
     <tr>
       <td>14</td>
       <td><span id="horse-tudorista" class="horse-anchor-target">Tudorista</span></td>
-      <td>8.00</td>
-      <td>10.86</td>
+      <td>6.50</td>
+      <td>10.29</td>
       <td>11.03</td>
-      <td><span class="edge-pill edge-negative">-3.3pp</span></td>
+      <td><span class="edge-pill edge-negative">-5.7pp</span></td>
       <td>5th · 474</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔✔✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔✔</span></span><span class="fit-chip fit-bad"><b>C</b><span>✖</span></span><span class="fit-chip fit-good"><b>F</b><span>✔✔</span></span></div></td>
-      <td>44.5%</td>
-      <td><div class="model-view-cell">🎯 Proven Conditions 🧱 Course jumping fit 🧠 Model-history +0% (n=7, avg 5.65)</div></td>
+      <td>46.4%</td>
+      <td><div class="model-view-cell">🧱 Course jumping fit 🎯 Proven Conditions 🧠 Model-history +0% (n=7, avg 5.65)</div></td>
     </tr>
     <tr>
       <td>12</td>
       <td><span id="horse-ersudaly" class="horse-anchor-target">Ersudaly</span></td>
-      <td>5.50</td>
-      <td>10.41</td>
+      <td>5.00</td>
+      <td>10.35</td>
       <td>14.42</td>
-      <td><span class="edge-pill edge-negative">-8.6pp</span></td>
+      <td><span class="edge-pill edge-negative">-10.3pp</span></td>
       <td>6th · 419</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔</span></span><span class="fit-chip fit-bad"><b>C</b><span>✖✖</span></span><span class="fit-chip fit-good"><b>F</b><span>✔✔</span></span></div></td>
-      <td>46.0%</td>
+      <td>46.2%</td>
       <td><div class="model-view-cell">💰 Value · 🔥 Hot Trainer 🧠 Model-history +1% (n=1, avg 9.6) context-trip context-fitness-risk</div></td>
     </tr>
     <tr>
       <td>15</td>
       <td><span id="horse-good-bye-milan" class="horse-anchor-target">Good Bye Milan</span></td>
       <td>9.00</td>
-      <td>12.94</td>
+      <td>13.44</td>
       <td>14.43</td>
-      <td><span class="edge-pill edge-negative">-3.4pp</span></td>
+      <td><span class="edge-pill edge-negative">-3.7pp</span></td>
       <td>7th · 419</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔✔</span></span><span class="fit-chip fit-bad"><b>C</b><span>✖✖✖</span></span><span class="fit-chip fit-good"><b>F</b><span>✔✔</span></span></div></td>
-      <td>38.8%</td>
+      <td>37.7%</td>
       <td><div class="model-view-cell">🧠 Model-history +1% (n=3, avg 6.85) context-fitness context-trip-risk</div></td>
     </tr>
     <tr>
       <td>10</td>
       <td><span id="horse-star-cave" class="horse-anchor-target">Star Cave</span></td>
-      <td>11.00</td>
-      <td>15.90</td>
+      <td>10.00</td>
+      <td>15.82</td>
       <td>18.65</td>
-      <td><span class="edge-pill edge-negative">-2.8pp</span></td>
+      <td><span class="edge-pill edge-negative">-3.7pp</span></td>
       <td>8th · 366</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔</span></span><span class="fit-chip fit-bad"><b>C</b><span>✖✖✖</span></span><span class="fit-chip fit-good"><b>F</b><span>✔✔✔</span></span></div></td>
-      <td>32.8%</td>
+      <td>33.0%</td>
       <td><div class="model-view-cell">🧠 Model-history +0% (n=4, avg 5.51) context-trip</div></td>
     </tr>
     <tr>
       <td>3</td>
       <td><span id="horse-eaglewood" class="horse-anchor-target">Eaglewood</span></td>
-      <td>11.00</td>
-      <td>16.59</td>
-      <td>20.49</td>
-      <td><span class="edge-pill edge-negative">-3.1pp</span></td>
+      <td>8.50</td>
+      <td>15.36</td>
+      <td>20.48</td>
+      <td><span class="edge-pill edge-negative">-5.3pp</span></td>
       <td>9th · 347</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔</span></span><span class="fit-chip fit-bad"><b>C</b><span>✖✖</span></span><span class="fit-chip fit-good"><b>F</b><span>✔✔</span></span></div></td>
-      <td>31.7%</td>
+      <td>33.8%</td>
       <td><div class="model-view-cell">📘 ATR 🧠 Model-history +1% (n=7, avg 5.83) context-trip-risk</div></td>
     </tr>
     <tr>
       <td>2</td>
       <td><span id="horse-kaylas-friend" class="horse-anchor-target">Kayla&#x27;s Friend</span></td>
       <td>19.00</td>
-      <td>22.10</td>
+      <td>22.94</td>
       <td>22.63</td>
-      <td><span class="edge-pill edge-negative">-0.7pp</span></td>
+      <td><span class="edge-pill edge-negative">-0.9pp</span></td>
       <td>10th · 326</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔</span></span><span class="fit-chip fit-bad"><b>C</b><span>✖</span></span><span class="fit-chip fit-good"><b>F</b><span>✔✔✔</span></span></div></td>
-      <td>24.7%</td>
+      <td>23.9%</td>
       <td><div class="model-view-cell">🧱 Course jumping fit 🧠 Model-history +1% (n=4, avg 5.63)</div></td>
     </tr>
     <tr>
       <td>17</td>
       <td><span id="horse-scathach" class="horse-anchor-target">Scathach</span></td>
-      <td>15.00</td>
-      <td>23.01</td>
+      <td>12.00</td>
+      <td>21.64</td>
       <td>31.32</td>
-      <td><span class="edge-pill edge-negative">-2.3pp</span></td>
+      <td><span class="edge-pill edge-negative">-3.7pp</span></td>
       <td>11th · 258</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔</span></span><span class="fit-chip fit-bad"><b>C</b><span>✖✖</span></span><span class="fit-chip fit-good"><b>F</b><span>✔</span></span></div></td>
-      <td>23.8%</td>
+      <td>25.2%</td>
       <td><div class="model-view-cell">🧠 Model-history −1% (n=9, avg 4.38)</div></td>
     </tr>
     <tr>
       <td>13</td>
       <td><span id="horse-prophetess-miriam" class="horse-anchor-target">Prophetess Miriam</span></td>
       <td>26.00</td>
-      <td>32.61</td>
+      <td>33.85</td>
       <td>39.78</td>
-      <td><span class="edge-pill edge-negative">-0.8pp</span></td>
+      <td><span class="edge-pill edge-negative">-0.9pp</span></td>
       <td>12th · 207</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔</span></span><span class="fit-chip fit-bad"><b>C</b><span>✖✖</span></span><span class="fit-chip fit-good"><b>F</b><span>✔</span></span></div></td>
-      <td>17.3%</td>
+      <td>16.8%</td>
       <td><div class="model-view-cell">🧠 Model-history +0% (n=7, avg 5.15) context-connection</div></td>
     </tr>
     <tr>
       <td>8</td>
       <td><span id="horse-tango-theatre" class="horse-anchor-target">Tango Theatre</span></td>
       <td>151.00</td>
-      <td>72.13</td>
+      <td>74.87</td>
       <td>41.17</td>
       <td><span class="edge-pill edge-positive">+0.7pp</span></td>
       <td>13th · 200</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔</span></span><span class="fit-chip fit-bad"><b>C</b><span>✖✖</span></span><span class="fit-chip fit-good"><b>F</b><span>✔</span></span></div></td>
-      <td>8.2%</td>
+      <td>7.9%</td>
       <td><div class="model-view-cell">💰 Value · 🧠 Model-history +0% (n=9, avg 5.28) context-fitness</div></td>
     </tr>
     <tr>
       <td>16</td>
       <td><span id="horse-free-a-minute" class="horse-anchor-target">Free A Minute</span></td>
-      <td>29.00</td>
-      <td>37.12</td>
+      <td>34.00</td>
+      <td>41.34</td>
       <td>47.98</td>
-      <td><span class="edge-pill edge-negative">-0.8pp</span></td>
+      <td><span class="edge-pill edge-negative">-0.5pp</span></td>
       <td>14th · 167</td>
       <td><div class="fit-list"><span class="fit-chip fit-bad"><b>G</b><span>✖</span></span><span class="fit-chip fit-bad"><b>D</b><span>✖</span></span><span class="fit-chip fit-bad"><b>C</b><span>✖✖✖</span></span><span class="fit-chip fit-good"><b>F</b><span>✔✔</span></span></div></td>
-      <td>15.3%</td>
+      <td>13.9%</td>
       <td><div class="model-view-cell">📘 ATR 🧠 Model-history +1% (n=6, avg 5.05)</div></td>
     </tr>
     <tr>
       <td>7</td>
       <td><span id="horse-hey-babbs" class="horse-anchor-target">Hey Babbs</span></td>
       <td>26.00</td>
-      <td>35.86</td>
+      <td>37.23</td>
       <td>49.56</td>
-      <td><span class="edge-pill edge-negative">-1.1pp</span></td>
+      <td><span class="edge-pill edge-negative">-1.2pp</span></td>
       <td>15th · 160</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔</span></span><span class="fit-chip fit-bad"><b>C</b><span>✖✖</span></span><span class="fit-chip fit-good"><b>F</b><span>✔</span></span></div></td>
-      <td>15.8%</td>
+      <td>15.3%</td>
       <td><div class="model-view-cell">🧠 Model-history −1% (n=9, avg 4.93) context-connection</div></td>
     </tr>
     <tr>
       <td>18</td>
       <td><span id="horse-fervida" class="horse-anchor-target">Fervida</span></td>
-      <td>23.00</td>
-      <td>35.27</td>
-      <td>54.13</td>
-      <td><span class="edge-pill edge-negative">-1.5pp</span></td>
+      <td>29.00</td>
+      <td>40.57</td>
+      <td>54.14</td>
+      <td><span class="edge-pill edge-negative">-1.0pp</span></td>
       <td>16th · 141</td>
       <td><div class="fit-list"><span class="fit-chip fit-good"><b>G</b><span>✔</span></span><span class="fit-chip fit-good"><b>D</b><span>✔</span></span><span class="fit-chip fit-bad"><b>C</b><span>✖✖✖</span></span><span class="fit-chip fit-good"><b>F</b><span>✔</span></span></div></td>
-      <td>16.1%</td>
+      <td>14.1%</td>
       <td><div class="model-view-cell">🧠 Model-history +1% (n=12, avg 5.37)</div></td>
     </tr>
   </tbody>
@@ -822,31 +883,31 @@
     <tr>
       <td>11</td>
       <td>Larkins Lane</td>
-      <td>15.00</td>
+      <td>13.00</td>
       <td>8.24</td>
       <td>12.13</td>
-      <td>20.46</td>
-      <td>17.59</td>
-      <td>11.92</td>
+      <td>19.25</td>
+      <td>16.71</td>
+      <td>11.62</td>
       <td>7.38</td>
-      <td>8.39</td>
-      <td>6.67</td>
-      <td>4.89</td>
-      <td>1.72</td>
-      <td>3.50</td>
-      <td>136.39</td>
+      <td>8.61</td>
+      <td>7.69</td>
+      <td>5.19</td>
+      <td>0.92</td>
+      <td>3.42</td>
+      <td>148.1</td>
       <td>55.72</td>
-      <td>41.44</td>
-      <td>27.29</td>
-      <td>14.15</td>
-      <td>0.833</td>
+      <td>42.34</td>
+      <td>28.75</td>
+      <td>13.59</td>
+      <td>0.559</td>
       <td>100.0</td>
       <td>100.0</td>
       <td>0.557187</td>
       <td>0.148438</td>
       <td>0.8002</td>
       <td>0.8713</td>
-      <td>20.5187</td>
+      <td>20.5143</td>
       <td>1.51006</td>
       <td>5</td>
       <td>556</td>
@@ -856,7 +917,7 @@
       <td>0.430</td>
       <td>0.0</td>
       <td>2026.11.18-course-surfaces-obstacles-v1</td>
-      <td>555.566292</td>
+      <td>555.587898</td>
       <td>0.0</td>
       <td>0.0</td>
       <td>70.000000</td>
@@ -880,10 +941,10 @@
       <td>0.000000</td>
       <td>100.0</td>
       <td>R1 Win/Leader</td>
-      <td>86.6</td>
-      <td>72.6</td>
-      <td>72.2</td>
-      <td>29.1</td>
+      <td>86.2</td>
+      <td>67.6</td>
+      <td>71.3</td>
+      <td>30.0</td>
       <td>0.0</td>
       <td>Low</td>
       <td>No strong historic run matched enough of today's known conditions.</td>
@@ -901,17 +962,17 @@
       <td>+0.0%</td>
       <td></td>
       <td></td>
-      <td>🎯 Proven Conditions 🧱 Course jumping fit 🧠 Model-history +1% (n=11, avg 6.04)</td>
+      <td>🧱 Course jumping fit 🎯 Proven Conditions 🧠 Model-history +1% (n=11, avg 6.04)</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>19</td>
       <td>True</td>
       <td>6.0</td>
-      <td>[{'stage': 'base_categories', 'score': 510.1789}, {'stage': 'pre_course_rules', 'score': 510.1789}, {'stage': 'post_course_rules', 'score': 512.3727}, {'stage': 'pre_model_history', 'score': 526.3901}, {'stage': 'post_model_history', 'score': 531.4924}, {'stage': 'post_generic_overlay', 'score': 531.4924}, {'stage': 'recent_trend_refinement', 'trend_delta': 0.04529, 'score': 555.5663}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 555.5663, 'positive_families': [], 'negative_families': [], 'evidence': ''}, {'stage': 'world_context_final', 'score': 555.5663}]</td>
-      <td>{'recent_form_normalized': 0.703673469387755, 'official_rating_normalized': 0.4020325350385163, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.48411553449843364, 'form': 0.6244744534236247, 'market': 0.10866666666666668, 'connections': 0.3508064516129032, 'raw': 0.6682738767815254}, 'horse': 'Larkins Lane', 'trainer': 'T: P J Rothwell', 'jockey': 'J: Ross Sugrue(7)', 'going_suitability': 0.6258199056237391, 'distance_suitability': 0.3029154856953996, 'class_suitability': 0.16949776435614783, 'suitability_score': 0.48411553449843364, 'form_score': 0.6244744534236247, 'past_perf_score': 0.514328848689341, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.7032102819881242, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🎯 Proven Conditions', '🧱 Course jumping fit', '🧠 Model-history +1% (n=11, avg 6.04)'], 'model_hist_n': 11, 'model_hist_avg': 6.04, 'model_hist_mult': 1.0097, 'atr_score_adj': 0.0, 'atr_confidence': 0.0, 'atr_flags': '', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 531.4924430577119, 'trend_delta': 0.04529, 'final_composite_score': 555.5663, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': ''}</td>
+      <td>[{'stage': 'base_categories', 'score': 510.1988}, {'stage': 'pre_course_rules', 'score': 510.1988}, {'stage': 'post_course_rules', 'score': 512.3926}, {'stage': 'pre_model_history', 'score': 526.4106}, {'stage': 'post_model_history', 'score': 531.5131}, {'stage': 'post_generic_overlay', 'score': 531.5131}, {'stage': 'recent_trend_refinement', 'trend_delta': 0.04529, 'score': 555.5879}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 555.5879, 'positive_families': [], 'negative_families': [], 'evidence': ''}, {'stage': 'world_context_final', 'score': 555.5879}]</td>
+      <td>{'recent_form_normalized': 0.703673469387755, 'official_rating_normalized': 0.4020325350385163, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.48411553449843364, 'form': 0.6244744534236247, 'market': 0.10922222222222222, 'connections': 0.3508064516129032, 'raw': 0.6682738767815254}, 'horse': 'Larkins Lane', 'trainer': 'T: P J Rothwell', 'jockey': 'J: Ross Sugrue(7)', 'going_suitability': 0.6258199056237391, 'distance_suitability': 0.3029154856953996, 'class_suitability': 0.16949776435614783, 'suitability_score': 0.48411553449843364, 'form_score': 0.6244744534236247, 'past_perf_score': 0.514328848689341, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.7032102819881242, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🧱 Course jumping fit', '🎯 Proven Conditions', '🧠 Model-history +1% (n=11, avg 6.04)'], 'model_hist_n': 11, 'model_hist_avg': 6.04, 'model_hist_mult': 1.0097, 'atr_score_adj': 0.0, 'atr_confidence': 0.0, 'atr_flags': '', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 531.5131132276682, 'trend_delta': 0.04529, 'final_composite_score': 555.5879, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': ''}</td>
       <td>16</td>
       <td>16</td>
       <td>active</td>
@@ -921,17 +982,17 @@
       <td>False</td>
       <td>good to yielding-good in places</td>
       <td>Deterministic Plackett-Luce benchmark; uncertainty not estimated</td>
-      <td>0.083880</td>
-      <td>0.048880</td>
-      <td>0.135525</td>
-      <td>0.121330</td>
+      <td>0.086092</td>
+      <td>0.051941</td>
+      <td>0.135519</td>
+      <td>0.121325</td>
       <td>0.045295</td>
       <td>1.51006</td>
-      <td>16.75</td>
-      <td>25.06</td>
-      <td>33.30</td>
-      <td>41.44</td>
-      <td>49.44</td>
+      <td>17.17</td>
+      <td>25.66</td>
+      <td>34.06</td>
+      <td>42.34</td>
+      <td>50.45</td>
       <td>Turf</td>
       <td>Good To Yielding</td>
       <td>Handicap Hurdle</td>
@@ -944,31 +1005,31 @@
     <tr>
       <td>1</td>
       <td>Mystery Decision</td>
-      <td>10.00</td>
+      <td>9.00</td>
       <td>8.96</td>
       <td>11.16</td>
-      <td>13.64</td>
-      <td>12.61</td>
-      <td>10.44</td>
+      <td>13.33</td>
+      <td>12.37</td>
+      <td>10.34</td>
       <td>8.16</td>
-      <td>9.58</td>
-      <td>10.00</td>
-      <td>7.33</td>
-      <td>-0.42</td>
-      <td>2.25</td>
-      <td>136.39</td>
+      <td>9.67</td>
+      <td>11.11</td>
+      <td>7.50</td>
+      <td>-1.44</td>
+      <td>2.17</td>
+      <td>148.1</td>
       <td>55.72</td>
-      <td>45.85</td>
-      <td>38.39</td>
-      <td>7.46</td>
-      <td>0.242</td>
+      <td>46.22</td>
+      <td>39.08</td>
+      <td>7.14</td>
+      <td>0.072</td>
       <td>100.0</td>
       <td>100.0</td>
       <td>0.557187</td>
       <td>0.148438</td>
       <td>0.8002</td>
       <td>0.8713</td>
-      <td>20.5187</td>
+      <td>20.5143</td>
       <td>1.51006</td>
       <td>5</td>
       <td>535</td>
@@ -978,7 +1039,7 @@
       <td>0.887</td>
       <td>0.0</td>
       <td>2026.11.18-course-surfaces-obstacles-v1</td>
-      <td>535.047626</td>
+      <td>535.073554</td>
       <td>0.0</td>
       <td>0.0</td>
       <td>33.285714</td>
@@ -1023,17 +1084,17 @@
       <td>+2.0%</td>
       <td>ATR 3</td>
       <td></td>
-      <td>🏟️ Thurles proven 🎯 Proven Conditions 📘 ATR 🧱 Course jumping fit 🧠 Model-history +1% (n=4, avg 6.58) context-trip</td>
+      <td>🧱 Course jumping fit 🏟️ Thurles proven 🎯 Proven Conditions 📘 ATR 🧠 Model-history +1% (n=4, avg 6.58) context-trip</td>
       <td>87.5</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>19</td>
       <td>True</td>
       <td>4.0</td>
-      <td>[{'stage': 'base_categories', 'score': 477.6818}, {'stage': 'pre_course_rules', 'score': 477.6818}, {'stage': 'post_course_rules', 'score': 481.9193}, {'stage': 'pre_model_history', 'score': 500.7242}, {'stage': 'post_model_history', 'score': 504.7619}, {'stage': 'post_generic_overlay', 'score': 504.7619}, {'stage': 'recent_trend_refinement', 'trend_delta': 0.06, 'score': 535.0476}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 535.0476, 'positive_families': ['trip'], 'negative_families': [], 'evidence': 'optimal trip 93%'}, {'stage': 'world_context_final', 'score': 535.0476}]</td>
-      <td>{'recent_form_normalized': 0.5229931972789115, 'official_rating_normalized': 0.480016650016848, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.45067465109892585, 'form': 0.5140522262048046, 'market': 0.11051851851851852, 'connections': 0.4187147737958305, 'raw': 0.6847858980085415}, 'horse': 'Mystery Decision', 'trainer': 'T: H P Finegan', 'jockey': 'J: Mr Finn Tegetmeier(7)', 'going_suitability': 0.4308599281607347, 'distance_suitability': 0.4436471496161724, 'class_suitability': 0.2583878349053413, 'suitability_score': 0.45067465109892585, 'form_score': 0.5140522262048046, 'past_perf_score': 0.4749629875940378, 'course_form_score': 0.6684126390136597, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.6278369374532927, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🏟️ Thurles proven', '🎯 Proven Conditions', '📘 ATR', '🧱 Course jumping fit', '🧠 Model-history +1% (n=4, avg 6.58)'], 'model_hist_n': 4, 'model_hist_avg': 6.58, 'model_hist_mult': 1.0081, 'atr_score_adj': 0.02, 'atr_confidence': 0.15, 'atr_flags': 'ATR 3rd pick', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 504.7619112632536, 'trend_delta': 0.06, 'final_composite_score': 535.0476, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': 'optimal trip 93%'}</td>
+      <td>[{'stage': 'base_categories', 'score': 477.7049}, {'stage': 'pre_course_rules', 'score': 477.7049}, {'stage': 'post_course_rules', 'score': 481.9427}, {'stage': 'pre_model_history', 'score': 500.7485}, {'stage': 'post_model_history', 'score': 504.7864}, {'stage': 'post_generic_overlay', 'score': 504.7864}, {'stage': 'recent_trend_refinement', 'trend_delta': 0.06, 'score': 535.0736}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 535.0736, 'positive_families': ['trip'], 'negative_families': [], 'evidence': 'optimal trip 93%'}, {'stage': 'world_context_final', 'score': 535.0736}]</td>
+      <td>{'recent_form_normalized': 0.5229931972789115, 'official_rating_normalized': 0.480016650016848, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.45067465109892585, 'form': 0.5140522262048046, 'market': 0.11116666666666668, 'connections': 0.4187147737958305, 'raw': 0.6847858980085415}, 'horse': 'Mystery Decision', 'trainer': 'T: H P Finegan', 'jockey': 'J: Mr Finn Tegetmeier(7)', 'going_suitability': 0.4308599281607347, 'distance_suitability': 0.4436471496161724, 'class_suitability': 0.2583878349053413, 'suitability_score': 0.45067465109892585, 'form_score': 0.5140522262048046, 'past_perf_score': 0.4749629875940378, 'course_form_score': 0.6684126390136597, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.6278369374532927, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🧱 Course jumping fit', '🏟️ Thurles proven', '🎯 Proven Conditions', '📘 ATR', '🧠 Model-history +1% (n=4, avg 6.58)'], 'model_hist_n': 4, 'model_hist_avg': 6.58, 'model_hist_mult': 1.0081, 'atr_score_adj': 0.02, 'atr_confidence': 0.15, 'atr_flags': 'ATR 3rd pick', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 504.7863716981728, 'trend_delta': 0.06, 'final_composite_score': 535.0736, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': 'optimal trip 93%'}</td>
       <td>16</td>
       <td>16</td>
       <td>active</td>
@@ -1043,17 +1104,17 @@
       <td>False</td>
       <td>good to yielding-good in places</td>
       <td>Deterministic Plackett-Luce benchmark; uncertainty not estimated</td>
-      <td>0.095786</td>
-      <td>0.073320</td>
-      <td>0.122487</td>
-      <td>0.111553</td>
+      <td>0.096685</td>
+      <td>0.075026</td>
+      <td>0.122485</td>
+      <td>0.111551</td>
       <td>0.060000</td>
       <td>1.51006</td>
-      <td>18.99</td>
-      <td>28.20</td>
-      <td>37.16</td>
-      <td>45.85</td>
-      <td>54.20</td>
+      <td>19.16</td>
+      <td>28.44</td>
+      <td>37.48</td>
+      <td>46.22</td>
+      <td>54.63</td>
       <td>Turf</td>
       <td>Good To Yielding</td>
       <td>Handicap Hurdle</td>
@@ -1069,28 +1130,28 @@
       <td>4.00</td>
       <td>9.58</td>
       <td>10.44</td>
-      <td>5.46</td>
-      <td>5.84</td>
-      <td>7.22</td>
-      <td>8.84</td>
-      <td>13.85</td>
+      <td>5.92</td>
+      <td>6.26</td>
+      <td>7.49</td>
+      <td>8.85</td>
+      <td>13.34</td>
       <td>25.00</td>
-      <td>18.33</td>
-      <td>-11.15</td>
-      <td>-4.48</td>
-      <td>136.39</td>
+      <td>16.88</td>
+      <td>-11.66</td>
+      <td>-3.54</td>
+      <td>148.1</td>
       <td>55.72</td>
-      <td>59.05</td>
-      <td>70.60</td>
-      <td>-11.55</td>
-      <td>-0.501</td>
+      <td>57.74</td>
+      <td>67.68</td>
+      <td>-9.95</td>
+      <td>-0.543</td>
       <td>100.0</td>
       <td>100.0</td>
       <td>0.557187</td>
       <td>0.148438</td>
       <td>0.8002</td>
       <td>0.8713</td>
-      <td>20.5187</td>
+      <td>20.5143</td>
       <td>1.51006</td>
       <td>5</td>
       <td>519</td>
@@ -1144,18 +1205,18 @@
       <td>ATR 1st pick</td>
       <td>+4.5%</td>
       <td>ATR 1</td>
-      <td></td>
-      <td>🎯 Proven Conditions 🧱 Course jumping fit 📘 ATR+ 🧠 Model-history +1% (n=18, avg 5.36) context-trip</td>
+      <td>✖️</td>
+      <td>🧱 Course jumping fit 🎯 Proven Conditions 📘 ATR+ 🧠 Model-history +1% (n=18, avg 5.36) context-trip</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>19</td>
       <td>True</td>
       <td>6.0</td>
       <td>[{'stage': 'base_categories', 'score': 499.5771}, {'stage': 'pre_course_rules', 'score': 499.5771}, {'stage': 'post_course_rules', 'score': 501.7253}, {'stage': 'pre_model_history', 'score': 524.3029}, {'stage': 'post_model_history', 'score': 530.6951}, {'stage': 'post_generic_overlay', 'score': 530.6951}, {'stage': 'recent_trend_refinement', 'trend_delta': -0.0224, 'score': 518.8075}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 518.8075, 'positive_families': ['trip'], 'negative_families': [], 'evidence': 'optimal trip 94%'}, {'stage': 'world_context_final', 'score': 518.8075}]</td>
-      <td>{'recent_form_normalized': 0.6917006802721087, 'official_rating_normalized': 0.430705936866136, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.4648952690632377, 'form': 0.6171573178850283, 'market': 0.12088888888888889, 'connections': 0.3508064516129032, 'raw': 0.6689891595367053}, 'horse': 'Mount Shenshan', 'trainer': 'T: T Mullins', 'jockey': 'J: Sean Cleary-Farrell(7)', 'going_suitability': 0.4745566658827973, 'distance_suitability': 0.4194174827833955, 'class_suitability': 0.18985201074336078, 'suitability_score': 0.4648952690632377, 'form_score': 0.6171573178850283, 'past_perf_score': 0.575616021278247, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.6884435219381619, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🎯 Proven Conditions', '🧱 Course jumping fit', '📘 ATR+', '🧠 Model-history +1% (n=18, avg 5.36)'], 'model_hist_n': 18, 'model_hist_avg': 5.36, 'model_hist_mult': 1.0122, 'atr_score_adj': 0.045, 'atr_confidence': 1.0, 'atr_flags': 'ATR 1st pick', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 530.6951044528151, 'trend_delta': -0.0224, 'final_composite_score': 518.8075, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': 'optimal trip 94%'}</td>
+      <td>{'recent_form_normalized': 0.6917006802721087, 'official_rating_normalized': 0.430705936866136, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.4648952690632377, 'form': 0.6171573178850283, 'market': 0.12088888888888889, 'connections': 0.3508064516129032, 'raw': 0.6689891595367053}, 'horse': 'Mount Shenshan', 'trainer': 'T: T Mullins', 'jockey': 'J: Sean Cleary-Farrell(7)', 'going_suitability': 0.4745566658827973, 'distance_suitability': 0.4194174827833955, 'class_suitability': 0.18985201074336078, 'suitability_score': 0.4648952690632377, 'form_score': 0.6171573178850283, 'past_perf_score': 0.575616021278247, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.6884435219381619, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🧱 Course jumping fit', '🎯 Proven Conditions', '📘 ATR+', '🧠 Model-history +1% (n=18, avg 5.36)'], 'model_hist_n': 18, 'model_hist_avg': 5.36, 'model_hist_mult': 1.0122, 'atr_score_adj': 0.045, 'atr_confidence': 1.0, 'atr_flags': 'ATR 1st pick', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 530.6951044528151, 'trend_delta': -0.0224, 'final_composite_score': 518.8075, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': 'optimal trip 94%'}</td>
       <td>16</td>
       <td>16</td>
       <td>active</td>
@@ -1165,17 +1226,17 @@
       <td>False</td>
       <td>good to yielding-good in places</td>
       <td>Deterministic Plackett-Luce benchmark; uncertainty not estimated</td>
-      <td>0.138506</td>
-      <td>0.183300</td>
-      <td>0.113074</td>
-      <td>0.104396</td>
+      <td>0.133425</td>
+      <td>0.168809</td>
+      <td>0.113058</td>
+      <td>0.104383</td>
       <td>-0.022400</td>
       <td>1.51006</td>
-      <td>26.70</td>
-      <td>38.52</td>
-      <td>49.31</td>
-      <td>59.05</td>
-      <td>67.72</td>
+      <td>25.81</td>
+      <td>37.39</td>
+      <td>48.04</td>
+      <td>57.74</td>
+      <td>66.46</td>
       <td>Turf</td>
       <td>Good To Yielding</td>
       <td>Handicap Hurdle</td>
@@ -1188,31 +1249,31 @@
     <tr>
       <td>4</td>
       <td>Its Not Over Yet</td>
-      <td>15.00</td>
+      <td>13.00</td>
       <td>9.65</td>
       <td>10.37</td>
-      <td>20.46</td>
-      <td>18.01</td>
-      <td>13.01</td>
+      <td>19.25</td>
+      <td>17.10</td>
+      <td>12.68</td>
       <td>8.92</td>
-      <td>7.68</td>
-      <td>6.67</td>
-      <td>4.89</td>
-      <td>1.02</td>
-      <td>2.80</td>
-      <td>136.39</td>
+      <td>7.89</td>
+      <td>7.69</td>
+      <td>5.19</td>
+      <td>0.19</td>
+      <td>2.69</td>
+      <td>148.1</td>
       <td>55.72</td>
-      <td>38.67</td>
-      <td>27.29</td>
-      <td>11.38</td>
-      <td>0.622</td>
+      <td>39.53</td>
+      <td>28.75</td>
+      <td>10.78</td>
+      <td>0.369</td>
       <td>100.0</td>
       <td>100.0</td>
       <td>0.557187</td>
       <td>0.148438</td>
       <td>0.8002</td>
       <td>0.8713</td>
-      <td>20.5187</td>
+      <td>20.5143</td>
       <td>1.51006</td>
       <td>5</td>
       <td>517</td>
@@ -1222,7 +1283,7 @@
       <td>0.394</td>
       <td>0.0</td>
       <td>2026.11.18-course-surfaces-obstacles-v1</td>
-      <td>517.065884</td>
+      <td>517.087855</td>
       <td>0.0</td>
       <td>0.0</td>
       <td>52.250000</td>
@@ -1246,10 +1307,10 @@
       <td>0.000000</td>
       <td>100.0</td>
       <td>R2 Prominent/Place</td>
-      <td>77.0</td>
-      <td>55.1</td>
-      <td>67.1</td>
-      <td>50.0</td>
+      <td>76.6</td>
+      <td>50.1</td>
+      <td>66.2</td>
+      <td>50.9</td>
       <td>0.0</td>
       <td>Low</td>
       <td>No strong historic run matched enough of today's known conditions.</td>
@@ -1267,17 +1328,17 @@
       <td>+0.0%</td>
       <td></td>
       <td></td>
-      <td>🎯 Proven Conditions 🧱 Course jumping fit 🧠 Model-history +2% (n=14, avg 6.58) context-trip</td>
+      <td>🧱 Course jumping fit 🎯 Proven Conditions 🧠 Model-history +2% (n=14, avg 6.58) context-trip</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>19</td>
       <td>True</td>
       <td>6.0</td>
-      <td>[{'stage': 'base_categories', 'score': 466.9573}, {'stage': 'pre_course_rules', 'score': 466.9573}, {'stage': 'post_course_rules', 'score': 468.7965}, {'stage': 'pre_model_history', 'score': 476.8664}, {'stage': 'post_model_history', 'score': 487.798}, {'stage': 'post_generic_overlay', 'score': 487.798}, {'stage': 'recent_trend_refinement', 'trend_delta': 0.06, 'score': 517.0659}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 517.0659, 'positive_families': ['trip'], 'negative_families': [], 'evidence': 'optimal trip 100%'}, {'stage': 'world_context_final', 'score': 517.0659}]</td>
-      <td>{'recent_form_normalized': 0.5642176870748299, 'official_rating_normalized': 0.4502587992913616, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.43467456158523315, 'form': 0.5392464542524722, 'market': 0.10866666666666668, 'connections': 0.3508064516129032, 'raw': 0.6783758750948032}, 'horse': 'Its Not Over Yet', 'trainer': 'T: O McKiernan', 'jockey': 'J: James Duggan(7)', 'going_suitability': 0.48640002680141126, 'distance_suitability': 0.38765073891193175, 'class_suitability': 0.15054048018004929, 'suitability_score': 0.43467456158523315, 'form_score': 0.5392464542524722, 'past_perf_score': 0.4627049884452867, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.6267538608286477, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🎯 Proven Conditions', '🧱 Course jumping fit', '🧠 Model-history +2% (n=14, avg 6.58)'], 'model_hist_n': 14, 'model_hist_avg': 6.58, 'model_hist_mult': 1.0229, 'atr_score_adj': 0.0, 'atr_confidence': 0.0, 'atr_flags': '', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 487.7980041304898, 'trend_delta': 0.06, 'final_composite_score': 517.0659, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': 'optimal trip 100%'}</td>
+      <td>[{'stage': 'base_categories', 'score': 466.9771}, {'stage': 'pre_course_rules', 'score': 466.9771}, {'stage': 'post_course_rules', 'score': 468.8164}, {'stage': 'pre_model_history', 'score': 476.8867}, {'stage': 'post_model_history', 'score': 487.8187}, {'stage': 'post_generic_overlay', 'score': 487.8187}, {'stage': 'recent_trend_refinement', 'trend_delta': 0.06, 'score': 517.0879}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 517.0879, 'positive_families': ['trip'], 'negative_families': [], 'evidence': 'optimal trip 100%'}, {'stage': 'world_context_final', 'score': 517.0879}]</td>
+      <td>{'recent_form_normalized': 0.5642176870748299, 'official_rating_normalized': 0.4502587992913616, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.43467456158523315, 'form': 0.5392464542524722, 'market': 0.10922222222222222, 'connections': 0.3508064516129032, 'raw': 0.6783758750948032}, 'horse': 'Its Not Over Yet', 'trainer': 'T: O McKiernan', 'jockey': 'J: James Duggan(7)', 'going_suitability': 0.48640002680141126, 'distance_suitability': 0.38765073891193175, 'class_suitability': 0.15054048018004929, 'suitability_score': 0.43467456158523315, 'form_score': 0.5392464542524722, 'past_perf_score': 0.4627049884452867, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.6267538608286477, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🧱 Course jumping fit', '🎯 Proven Conditions', '🧠 Model-history +2% (n=14, avg 6.58)'], 'model_hist_n': 14, 'model_hist_avg': 6.58, 'model_hist_mult': 1.0229, 'atr_score_adj': 0.0, 'atr_confidence': 0.0, 'atr_flags': '', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 487.8187309352132, 'trend_delta': 0.06, 'final_composite_score': 517.0879, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': 'optimal trip 100%'}</td>
       <td>16</td>
       <td>16</td>
       <td>active</td>
@@ -1287,17 +1348,17 @@
       <td>False</td>
       <td>good to yielding-good in places</td>
       <td>Deterministic Plackett-Luce benchmark; uncertainty not estimated</td>
-      <td>0.076836</td>
-      <td>0.048880</td>
-      <td>0.112109</td>
-      <td>0.103657</td>
+      <td>0.078863</td>
+      <td>0.051941</td>
+      <td>0.112105</td>
+      <td>0.103654</td>
       <td>0.060000</td>
       <td>1.51006</td>
-      <td>15.41</td>
-      <td>23.16</td>
-      <td>30.92</td>
-      <td>38.67</td>
-      <td>46.38</td>
+      <td>15.80</td>
+      <td>23.72</td>
+      <td>31.63</td>
+      <td>39.53</td>
+      <td>47.36</td>
       <td>Turf</td>
       <td>Good To Yielding</td>
       <td>Handicap Hurdle</td>
@@ -1310,31 +1371,31 @@
     <tr>
       <td>14</td>
       <td>Tudorista</td>
-      <td>8.00</td>
+      <td>6.50</td>
       <td>11.50</td>
       <td>8.70</td>
-      <td>10.91</td>
-      <td>10.82</td>
-      <td>10.86</td>
+      <td>9.63</td>
+      <td>9.73</td>
+      <td>10.29</td>
       <td>11.03</td>
-      <td>9.20</td>
-      <td>12.50</td>
-      <td>9.16</td>
-      <td>-3.30</td>
-      <td>0.04</td>
-      <td>136.39</td>
+      <td>9.72</td>
+      <td>15.38</td>
+      <td>10.39</td>
+      <td>-5.66</td>
+      <td>-0.67</td>
+      <td>148.1</td>
       <td>55.72</td>
-      <td>44.50</td>
-      <td>45.65</td>
-      <td>-1.15</td>
-      <td>-0.196</td>
+      <td>46.41</td>
+      <td>49.99</td>
+      <td>-3.58</td>
+      <td>-0.393</td>
       <td>100.0</td>
       <td>100.0</td>
       <td>0.557187</td>
       <td>0.148438</td>
       <td>0.8002</td>
       <td>0.8713</td>
-      <td>20.5187</td>
+      <td>20.5143</td>
       <td>1.51006</td>
       <td>5</td>
       <td>474</td>
@@ -1344,7 +1405,7 @@
       <td>0.430</td>
       <td>0.0</td>
       <td>2026.11.18-course-surfaces-obstacles-v1</td>
-      <td>473.877916</td>
+      <td>473.941209</td>
       <td>0.0</td>
       <td>0.0</td>
       <td>56.181818</td>
@@ -1368,10 +1429,10 @@
       <td>0.000000</td>
       <td>100.0</td>
       <td>R2 Prominent/Place</td>
-      <td>75.8</td>
-      <td>40.4</td>
-      <td>74.6</td>
-      <td>52.5</td>
+      <td>75.7</td>
+      <td>37.4</td>
+      <td>74.5</td>
+      <td>52.9</td>
       <td>0.0</td>
       <td>Low</td>
       <td>No strong historic run matched enough of today's known conditions.</td>
@@ -1389,17 +1450,17 @@
       <td>+0.0%</td>
       <td></td>
       <td></td>
-      <td>🎯 Proven Conditions 🧱 Course jumping fit 🧠 Model-history +0% (n=7, avg 5.65)</td>
+      <td>🧱 Course jumping fit 🎯 Proven Conditions 🧠 Model-history +0% (n=7, avg 5.65)</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>19</td>
       <td>True</td>
       <td>6.0</td>
-      <td>[{'stage': 'base_categories', 'score': 486.1738}, {'stage': 'pre_course_rules', 'score': 486.1738}, {'stage': 'post_course_rules', 'score': 488.2643}, {'stage': 'pre_model_history', 'score': 495.4266}, {'stage': 'post_model_history', 'score': 497.541}, {'stage': 'post_generic_overlay', 'score': 497.541}, {'stage': 'recent_trend_refinement', 'trend_delta': -0.04756, 'score': 473.8779}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 473.8779, 'positive_families': [], 'negative_families': [], 'evidence': ''}, {'stage': 'world_context_final', 'score': 473.8779}]</td>
-      <td>{'recent_form_normalized': 0.4995238095238095, 'official_rating_normalized': 0.374391629861201, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.5037975911288771, 'form': 0.49970897756380583, 'market': 0.09000000000000001, 'connections': 0.3508064516129032, 'raw': 0.641065011087322}, 'horse': 'Tudorista', 'trainer': 'T: Edward F Power', 'jockey': 'J: Cian Quirke', 'going_suitability': 0.6128730707651311, 'distance_suitability': 0.47535543356639254, 'class_suitability': 0.1494048282001454, 'suitability_score': 0.5037975911288771, 'form_score': 0.49970897756380583, 'past_perf_score': 0.5848578026489571, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.6867085737072063, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🎯 Proven Conditions', '🧱 Course jumping fit', '🧠 Model-history +0% (n=7, avg 5.65)'], 'model_hist_n': 7, 'model_hist_avg': 5.65, 'model_hist_mult': 1.0043, 'atr_score_adj': 0.0, 'atr_confidence': 0.0, 'atr_flags': '', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 497.5410215144033, 'trend_delta': -0.04756, 'final_composite_score': 473.8779, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': ''}</td>
+      <td>[{'stage': 'base_categories', 'score': 486.2387}, {'stage': 'pre_course_rules', 'score': 486.2387}, {'stage': 'post_course_rules', 'score': 488.3295}, {'stage': 'pre_model_history', 'score': 495.4928}, {'stage': 'post_model_history', 'score': 497.6075}, {'stage': 'post_generic_overlay', 'score': 497.6075}, {'stage': 'recent_trend_refinement', 'trend_delta': -0.04756, 'score': 473.9412}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 473.9412, 'positive_families': [], 'negative_families': [], 'evidence': ''}, {'stage': 'world_context_final', 'score': 473.9412}]</td>
+      <td>{'recent_form_normalized': 0.4995238095238095, 'official_rating_normalized': 0.374391629861201, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.5037975911288771, 'form': 0.49970897756380583, 'market': 0.09181818181818181, 'connections': 0.3508064516129032, 'raw': 0.641065011087322}, 'horse': 'Tudorista', 'trainer': 'T: Edward F Power', 'jockey': 'J: Cian Quirke', 'going_suitability': 0.6128730707651311, 'distance_suitability': 0.47535543356639254, 'class_suitability': 0.1494048282001454, 'suitability_score': 0.5037975911288771, 'form_score': 0.49970897756380583, 'past_perf_score': 0.5848578026489571, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.6867085737072063, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🧱 Course jumping fit', '🎯 Proven Conditions', '🧠 Model-history +0% (n=7, avg 5.65)'], 'model_hist_n': 7, 'model_hist_avg': 5.65, 'model_hist_mult': 1.0043, 'atr_score_adj': 0.0, 'atr_confidence': 0.0, 'atr_flags': '', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 497.607474831169, 'trend_delta': -0.04756, 'final_composite_score': 473.9412, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': ''}</td>
       <td>16</td>
       <td>16</td>
       <td>active</td>
@@ -1409,17 +1470,17 @@
       <td>False</td>
       <td>good to yielding-good in places</td>
       <td>Deterministic Plackett-Luce benchmark; uncertainty not estimated</td>
-      <td>0.092046</td>
-      <td>0.091650</td>
-      <td>0.090677</td>
-      <td>0.086980</td>
+      <td>0.097223</td>
+      <td>0.103882</td>
+      <td>0.090694</td>
+      <td>0.086993</td>
       <td>-0.047560</td>
       <td>1.51006</td>
-      <td>18.29</td>
-      <td>27.22</td>
-      <td>35.97</td>
-      <td>44.50</td>
-      <td>52.75</td>
+      <td>19.26</td>
+      <td>28.58</td>
+      <td>37.64</td>
+      <td>46.41</td>
+      <td>54.83</td>
       <td>Turf</td>
       <td>Good To Yielding</td>
       <td>Handicap Hurdle</td>
@@ -1432,31 +1493,31 @@
     <tr>
       <td>12</td>
       <td>Ersudaly</td>
-      <td>5.50</td>
+      <td>5.00</td>
       <td>14.33</td>
       <td>6.98</td>
-      <td>7.50</td>
-      <td>8.13</td>
-      <td>10.41</td>
+      <td>7.40</td>
+      <td>8.04</td>
+      <td>10.35</td>
       <td>14.42</td>
-      <td>9.61</td>
-      <td>18.18</td>
-      <td>13.33</td>
-      <td>-8.57</td>
-      <td>-3.72</td>
-      <td>136.39</td>
+      <td>9.66</td>
+      <td>20.00</td>
+      <td>13.50</td>
+      <td>-10.34</td>
+      <td>-3.85</td>
+      <td>148.1</td>
       <td>55.72</td>
-      <td>45.96</td>
-      <td>59.07</td>
-      <td>-13.11</td>
-      <td>-0.598</td>
+      <td>46.18</td>
+      <td>59.54</td>
+      <td>-13.35</td>
+      <td>-0.686</td>
       <td>100.0</td>
       <td>100.0</td>
       <td>0.557187</td>
       <td>0.148438</td>
       <td>0.8002</td>
       <td>0.8713</td>
-      <td>20.5187</td>
+      <td>20.5143</td>
       <td>1.51006</td>
       <td>5</td>
       <td>419</td>
@@ -1466,7 +1527,7 @@
       <td>0.000</td>
       <td>0.0</td>
       <td>2026.11.18-course-surfaces-obstacles-v1</td>
-      <td>419.054408</td>
+      <td>419.104542</td>
       <td>0.0</td>
       <td>0.0</td>
       <td>88.541667</td>
@@ -1490,7 +1551,7 @@
       <td>-0.011231</td>
       <td>100.0</td>
       <td>R2 Prominent/Place</td>
-      <td>69.1</td>
+      <td>69.2</td>
       <td>34.2</td>
       <td>71.3</td>
       <td>73.1</td>
@@ -1513,15 +1574,15 @@
       <td>✖️</td>
       <td>🔥 Hot Trainer 🧠 Model-history +1% (n=1, avg 9.6) context-trip context-fitness-risk</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>19</td>
       <td>True</td>
       <td>6.0</td>
-      <td>[{'stage': 'base_categories', 'score': 386.9712}, {'stage': 'pre_course_rules', 'score': 386.9712}, {'stage': 'post_course_rules', 'score': 386.9712}, {'stage': 'pre_model_history', 'score': 392.8498}, {'stage': 'post_model_history', 'score': 395.3343}, {'stage': 'post_generic_overlay', 'score': 395.3343}, {'stage': 'recent_trend_refinement', 'trend_delta': 0.06, 'score': 419.0544}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 419.0544, 'positive_families': ['trip'], 'negative_families': ['fitness'], 'evidence': 'optimal trip 93%; fresh-yard A/E edge -0.028 (448)'}, {'stage': 'world_context_final', 'score': 419.0544}]</td>
-      <td>{'recent_form_normalized': 0.44285714285714284, 'official_rating_normalized': 0.3834749550193637, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.26051262834643196, 'form': 0.4650773076566984, 'market': 0.1157037037037037, 'connections': 0.5596774193548387, 'raw': 0.6579131015335918}, 'horse': 'Ersudaly', 'trainer': 'T: G Elliott', 'jockey': 'J: Jack Kennedy', 'going_suitability': 0.2467055614449393, 'distance_suitability': 0.24123816869160103, 'class_suitability': 0.09170629688800304, 'suitability_score': 0.26051262834643196, 'form_score': 0.4650773076566984, 'past_perf_score': 0.2257731475494747, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.5018539955527817, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🔥 Hot Trainer', '🧠 Model-history +1% (n=1, avg 9.6)'], 'model_hist_n': 1, 'model_hist_avg': 9.6, 'model_hist_mult': 1.0063, 'atr_score_adj': 0.0, 'atr_confidence': 0.0, 'atr_flags': '', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 395.33434693384424, 'trend_delta': 0.06, 'final_composite_score': 419.0544, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': 'optimal trip 93%; fresh-yard A/E edge -0.028 (448)'}</td>
+      <td>[{'stage': 'base_categories', 'score': 387.0175}, {'stage': 'pre_course_rules', 'score': 387.0175}, {'stage': 'post_course_rules', 'score': 387.0175}, {'stage': 'pre_model_history', 'score': 392.8968}, {'stage': 'post_model_history', 'score': 395.3816}, {'stage': 'post_generic_overlay', 'score': 395.3816}, {'stage': 'recent_trend_refinement', 'trend_delta': 0.06, 'score': 419.1045}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 419.1045, 'positive_families': ['trip'], 'negative_families': ['fitness'], 'evidence': 'optimal trip 93%; fresh-yard A/E edge -0.028 (448)'}, {'stage': 'world_context_final', 'score': 419.1045}]</td>
+      <td>{'recent_form_normalized': 0.44285714285714284, 'official_rating_normalized': 0.3834749550193637, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.26051262834643196, 'form': 0.4650773076566984, 'market': 0.11699999999999999, 'connections': 0.5596774193548387, 'raw': 0.6579131015335918}, 'horse': 'Ersudaly', 'trainer': 'T: G Elliott', 'jockey': 'J: Jack Kennedy', 'going_suitability': 0.2467055614449393, 'distance_suitability': 0.24123816869160103, 'class_suitability': 0.09170629688800304, 'suitability_score': 0.26051262834643196, 'form_score': 0.4650773076566984, 'past_perf_score': 0.2257731475494747, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.5018539955527817, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🔥 Hot Trainer', '🧠 Model-history +1% (n=1, avg 9.6)'], 'model_hist_n': 1, 'model_hist_avg': 9.6, 'model_hist_mult': 1.0063, 'atr_score_adj': 0.0, 'atr_confidence': 0.0, 'atr_flags': '', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 395.381643777588, 'trend_delta': 0.06, 'final_composite_score': 419.1045, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': 'optimal trip 93%; fresh-yard A/E edge -0.028 (448)'}</td>
       <td>16</td>
       <td>16</td>
       <td>active</td>
@@ -1531,17 +1592,17 @@
       <td>False</td>
       <td>good to yielding-good in places</td>
       <td>Deterministic Plackett-Luce benchmark; uncertainty not estimated</td>
-      <td>0.096097</td>
-      <td>0.133309</td>
-      <td>0.069347</td>
-      <td>0.069769</td>
+      <td>0.096574</td>
+      <td>0.135047</td>
+      <td>0.069357</td>
+      <td>0.069777</td>
       <td>0.060000</td>
       <td>1.51006</td>
-      <td>19.05</td>
-      <td>28.28</td>
-      <td>37.26</td>
-      <td>45.96</td>
-      <td>54.32</td>
+      <td>19.14</td>
+      <td>28.41</td>
+      <td>37.44</td>
+      <td>46.18</td>
+      <td>54.59</td>
       <td>Turf</td>
       <td>Good To Yielding</td>
       <td>Handicap Hurdle</td>
@@ -1557,28 +1618,28 @@
       <td>9.00</td>
       <td>14.34</td>
       <td>6.97</td>
-      <td>12.27</td>
-      <td>12.36</td>
-      <td>12.94</td>
+      <td>13.33</td>
+      <td>13.26</td>
+      <td>13.44</td>
       <td>14.43</td>
-      <td>7.73</td>
+      <td>7.44</td>
       <td>11.11</td>
-      <td>8.15</td>
-      <td>-3.39</td>
-      <td>-0.42</td>
-      <td>136.39</td>
+      <td>7.50</td>
+      <td>-3.67</td>
+      <td>-0.06</td>
+      <td>148.1</td>
       <td>55.72</td>
-      <td>38.84</td>
-      <td>41.72</td>
-      <td>-2.89</td>
-      <td>-0.295</td>
+      <td>37.74</td>
+      <td>39.08</td>
+      <td>-1.34</td>
+      <td>-0.349</td>
       <td>100.0</td>
       <td>100.0</td>
       <td>0.557187</td>
       <td>0.148438</td>
       <td>0.8002</td>
       <td>0.8713</td>
-      <td>20.5187</td>
+      <td>20.5143</td>
       <td>1.51006</td>
       <td>5</td>
       <td>419</td>
@@ -1612,10 +1673,10 @@
       <td>0.000000</td>
       <td>100.0</td>
       <td>R2 Prominent/Place</td>
-      <td>65.6</td>
+      <td>64.7</td>
       <td>29.2</td>
-      <td>67.3</td>
-      <td>80.7</td>
+      <td>65.3</td>
+      <td>82.7</td>
       <td>0.0</td>
       <td>Low</td>
       <td>No strong historic run matched enough of today's known conditions.</td>
@@ -1635,10 +1696,10 @@
       <td></td>
       <td>🧠 Model-history +1% (n=3, avg 6.85) context-fitness context-trip-risk</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>19</td>
       <td>True</td>
       <td>5.0</td>
@@ -1653,17 +1714,17 @@
       <td>False</td>
       <td>good to yielding-good in places</td>
       <td>Deterministic Plackett-Luce benchmark; uncertainty not estimated</td>
-      <td>0.077254</td>
-      <td>0.081467</td>
-      <td>0.069320</td>
-      <td>0.069747</td>
+      <td>0.074422</td>
+      <td>0.075026</td>
+      <td>0.069313</td>
+      <td>0.069741</td>
       <td>0.060000</td>
       <td>1.51006</td>
-      <td>15.49</td>
-      <td>23.27</td>
-      <td>31.06</td>
-      <td>38.84</td>
-      <td>46.57</td>
+      <td>14.94</td>
+      <td>22.50</td>
+      <td>30.10</td>
+      <td>37.74</td>
+      <td>45.38</td>
       <td>Turf</td>
       <td>Good To Yielding</td>
       <td>Handicap Hurdle</td>
@@ -1676,31 +1737,31 @@
     <tr>
       <td>10</td>
       <td>Star Cave</td>
-      <td>11.00</td>
+      <td>10.00</td>
       <td>17.68</td>
       <td>5.66</td>
-      <td>15.00</td>
-      <td>15.13</td>
-      <td>15.90</td>
+      <td>14.81</td>
+      <td>14.97</td>
+      <td>15.82</td>
       <td>18.65</td>
-      <td>6.29</td>
-      <td>9.09</td>
-      <td>6.67</td>
-      <td>-2.80</td>
-      <td>-0.38</td>
-      <td>136.39</td>
+      <td>6.32</td>
+      <td>10.00</td>
+      <td>6.75</td>
+      <td>-3.68</td>
+      <td>-0.43</td>
+      <td>148.1</td>
       <td>55.72</td>
-      <td>32.81</td>
-      <td>35.52</td>
-      <td>-2.71</td>
-      <td>-0.324</td>
+      <td>32.99</td>
+      <td>35.88</td>
+      <td>-2.90</td>
+      <td>-0.444</td>
       <td>100.0</td>
       <td>100.0</td>
       <td>0.557187</td>
       <td>0.148438</td>
       <td>0.8002</td>
       <td>0.8713</td>
-      <td>20.5187</td>
+      <td>20.5143</td>
       <td>1.51006</td>
       <td>5</td>
       <td>366</td>
@@ -1710,7 +1771,7 @@
       <td>0.000</td>
       <td>0.0</td>
       <td>2026.11.18-course-surfaces-obstacles-v1</td>
-      <td>366.141716</td>
+      <td>366.159338</td>
       <td>0.0</td>
       <td>0.0</td>
       <td>30.000000</td>
@@ -1734,10 +1795,10 @@
       <td>0.000000</td>
       <td>100.0</td>
       <td>R2 Prominent/Place</td>
-      <td>56.8</td>
+      <td>55.9</td>
       <td>27.1</td>
-      <td>58.9</td>
-      <td>99.9</td>
+      <td>57.0</td>
+      <td>100.0</td>
       <td>0.0</td>
       <td>Low</td>
       <td>No strong historic run matched enough of today's known conditions.</td>
@@ -1757,15 +1818,15 @@
       <td></td>
       <td>🧠 Model-history +0% (n=4, avg 5.51) context-trip</td>
       <td>87.5</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>19</td>
       <td>True</td>
       <td>4.0</td>
-      <td>[{'stage': 'base_categories', 'score': 384.7744}, {'stage': 'pre_course_rules', 'score': 384.7744}, {'stage': 'post_course_rules', 'score': 384.7744}, {'stage': 'pre_model_history', 'score': 389.5125}, {'stage': 'post_model_history', 'score': 389.5125}, {'stage': 'post_generic_overlay', 'score': 389.5125}, {'stage': 'recent_trend_refinement', 'trend_delta': -0.06, 'score': 366.1417}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 366.1417, 'positive_families': ['trip'], 'negative_families': [], 'evidence': 'optimal trip 98%'}, {'stage': 'world_context_final', 'score': 366.1417}]</td>
-      <td>{'recent_form_normalized': 0.582312925170068, 'official_rating_normalized': 0.41148861284062244, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.264075313955436, 'form': 0.5503053068278511, 'market': 0.11, 'connections': 0.3508064516129032, 'raw': 0.6649788870625309}, 'horse': 'Star Cave', 'trainer': 'T: P T Foley', 'jockey': 'J: Alan O'Sullivan(5)', 'going_suitability': 0.2740063463050381, 'distance_suitability': 0.22756686015540104, 'class_suitability': 0.008078129585137017, 'suitability_score': 0.264075313955436, 'form_score': 0.5503053068278511, 'past_perf_score': 0.298108074286114, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.5193939820646982, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🧠 Model-history +0% (n=4, avg 5.51)'], 'model_hist_n': 4, 'model_hist_avg': 5.51, 'model_hist_mult': 1.0, 'atr_score_adj': 0.0, 'atr_confidence': 0.0, 'atr_flags': '', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 389.5124638219279, 'trend_delta': -0.06, 'final_composite_score': 366.1417, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': 'optimal trip 98%'}</td>
+      <td>[{'stage': 'base_categories', 'score': 384.7929}, {'stage': 'pre_course_rules', 'score': 384.7929}, {'stage': 'post_course_rules', 'score': 384.7929}, {'stage': 'pre_model_history', 'score': 389.5312}, {'stage': 'post_model_history', 'score': 389.5312}, {'stage': 'post_generic_overlay', 'score': 389.5312}, {'stage': 'recent_trend_refinement', 'trend_delta': -0.06, 'score': 366.1593}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 366.1593, 'positive_families': ['trip'], 'negative_families': [], 'evidence': 'optimal trip 98%'}, {'stage': 'world_context_final', 'score': 366.1593}]</td>
+      <td>{'recent_form_normalized': 0.582312925170068, 'official_rating_normalized': 0.41148861284062244, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.264075313955436, 'form': 0.5503053068278511, 'market': 0.11051851851851852, 'connections': 0.3508064516129032, 'raw': 0.6649788870625309}, 'horse': 'Star Cave', 'trainer': 'T: P T Foley', 'jockey': 'J: Alan O'Sullivan(5)', 'going_suitability': 0.2740063463050381, 'distance_suitability': 0.22756686015540104, 'class_suitability': 0.008078129585137017, 'suitability_score': 0.264075313955436, 'form_score': 0.5503053068278511, 'past_perf_score': 0.298108074286114, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.5193939820646982, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🧠 Model-history +0% (n=4, avg 5.51)'], 'model_hist_n': 4, 'model_hist_avg': 5.51, 'model_hist_mult': 1.0, 'atr_score_adj': 0.0, 'atr_confidence': 0.0, 'atr_flags': '', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 389.53121037644513, 'trend_delta': -0.06, 'final_composite_score': 366.1593, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': 'optimal trip 98%'}</td>
       <td>16</td>
       <td>16</td>
       <td>active</td>
@@ -1775,17 +1836,17 @@
       <td>False</td>
       <td>good to yielding-good in places</td>
       <td>Deterministic Plackett-Luce benchmark; uncertainty not estimated</td>
-      <td>0.062894</td>
-      <td>0.066654</td>
+      <td>0.063202</td>
+      <td>0.067523</td>
       <td>0.053617</td>
       <td>0.056557</td>
       <td>-0.060000</td>
       <td>1.51006</td>
-      <td>12.71</td>
-      <td>19.27</td>
-      <td>25.97</td>
-      <td>32.81</td>
-      <td>39.79</td>
+      <td>12.77</td>
+      <td>19.37</td>
+      <td>26.10</td>
+      <td>32.99</td>
+      <td>40.02</td>
       <td>Turf</td>
       <td>Good To Yielding</td>
       <td>Handicap Hurdle</td>
@@ -1798,31 +1859,31 @@
     <tr>
       <td>3</td>
       <td>Eaglewood</td>
-      <td>11.00</td>
+      <td>8.50</td>
       <td>19.08</td>
       <td>5.24</td>
-      <td>15.00</td>
-      <td>15.30</td>
-      <td>16.59</td>
-      <td>20.49</td>
-      <td>6.03</td>
-      <td>9.09</td>
-      <td>6.67</td>
-      <td>-3.06</td>
-      <td>-0.64</td>
-      <td>136.39</td>
+      <td>12.59</td>
+      <td>13.18</td>
+      <td>15.36</td>
+      <td>20.48</td>
+      <td>6.51</td>
+      <td>11.76</td>
+      <td>7.94</td>
+      <td>-5.25</td>
+      <td>-1.43</td>
+      <td>148.1</td>
       <td>55.72</td>
-      <td>31.66</td>
-      <td>35.52</td>
-      <td>-3.87</td>
-      <td>-0.387</td>
+      <td>33.81</td>
+      <td>40.89</td>
+      <td>-7.08</td>
+      <td>-0.601</td>
       <td>100.0</td>
       <td>100.0</td>
       <td>0.557187</td>
       <td>0.148438</td>
       <td>0.8002</td>
       <td>0.8713</td>
-      <td>20.5187</td>
+      <td>20.5143</td>
       <td>1.51006</td>
       <td>5</td>
       <td>347</td>
@@ -1832,7 +1893,7 @@
       <td>0.000</td>
       <td>0.0</td>
       <td>2026.11.18-course-surfaces-obstacles-v1</td>
-      <td>346.729368</td>
+      <td>346.789195</td>
       <td>0.0</td>
       <td>0.0</td>
       <td>52.500000</td>
@@ -1856,9 +1917,9 @@
       <td>0.000000</td>
       <td>100.0</td>
       <td>R3 Midfield/Unclear</td>
-      <td>53.0</td>
+      <td>54.9</td>
       <td>25.3</td>
-      <td>56.6</td>
+      <td>60.5</td>
       <td>100.0</td>
       <td>0.0</td>
       <td>Low</td>
@@ -1879,15 +1940,15 @@
       <td></td>
       <td>📘 ATR 🧠 Model-history +1% (n=7, avg 5.83) context-trip-risk</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>19</td>
       <td>True</td>
       <td>6.0</td>
-      <td>[{'stage': 'base_categories', 'score': 321.9713}, {'stage': 'pre_course_rules', 'score': 321.9713}, {'stage': 'post_course_rules', 'score': 321.9713}, {'stage': 'pre_model_history', 'score': 325.191}, {'stage': 'post_model_history', 'score': 327.1032}, {'stage': 'post_generic_overlay', 'score': 327.1032}, {'stage': 'recent_trend_refinement', 'trend_delta': 0.06, 'score': 346.7294}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 346.7294, 'positive_families': [], 'negative_families': ['trip'], 'evidence': 'trip mismatch 30% (+4.7f)'}, {'stage': 'world_context_final', 'score': 346.7294}]</td>
-      <td>{'recent_form_normalized': 0.3048299319727891, 'official_rating_normalized': 0.46013280215001773, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.230409192297174, 'form': 0.38072237579412843, 'market': 0.08800000000000001, 'connections': 0.3508064516129032, 'raw': 0.6212300142125714}, 'horse': 'Eaglewood', 'trainer': 'T: Leonard Flynn', 'jockey': 'J: Phillip Enright', 'going_suitability': 0.19906776925418557, 'distance_suitability': 0.22618762838383663, 'class_suitability': 0.07159518126640708, 'suitability_score': 0.230409192297174, 'form_score': 0.38072237579412843, 'past_perf_score': 0.2578723280013361, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.5348320647495097, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['📘 ATR', '🧠 Model-history +1% (n=7, avg 5.83)'], 'model_hist_n': 7, 'model_hist_avg': 5.83, 'model_hist_mult': 1.0059, 'atr_score_adj': 0.01, 'atr_confidence': 0.85, 'atr_flags': 'ATR ground versatile', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 327.10317707495614, 'trend_delta': 0.06, 'final_composite_score': 346.7294, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': 'trip mismatch 30% (+4.7f)'}</td>
+      <td>[{'stage': 'base_categories', 'score': 322.0269}, {'stage': 'pre_course_rules', 'score': 322.0269}, {'stage': 'post_course_rules', 'score': 322.0269}, {'stage': 'pre_model_history', 'score': 325.2471}, {'stage': 'post_model_history', 'score': 327.1596}, {'stage': 'post_generic_overlay', 'score': 327.1596}, {'stage': 'recent_trend_refinement', 'trend_delta': 0.06, 'score': 346.7892}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 346.7892, 'positive_families': [], 'negative_families': ['trip'], 'evidence': 'trip mismatch 30% (+4.7f)'}, {'stage': 'world_context_final', 'score': 346.7892}]</td>
+      <td>{'recent_form_normalized': 0.3048299319727891, 'official_rating_normalized': 0.46013280215001773, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.230409192297174, 'form': 0.38072237579412843, 'market': 0.08955555555555555, 'connections': 0.3508064516129032, 'raw': 0.6212300142125714}, 'horse': 'Eaglewood', 'trainer': 'T: Leonard Flynn', 'jockey': 'J: Phillip Enright', 'going_suitability': 0.19906776925418557, 'distance_suitability': 0.22618762838383663, 'class_suitability': 0.07159518126640708, 'suitability_score': 0.230409192297174, 'form_score': 0.38072237579412843, 'past_perf_score': 0.2578723280013361, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.5348320647495097, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['📘 ATR', '🧠 Model-history +1% (n=7, avg 5.83)'], 'model_hist_n': 7, 'model_hist_avg': 5.83, 'model_hist_mult': 1.0059, 'atr_score_adj': 0.01, 'atr_confidence': 0.85, 'atr_flags': 'ATR ground versatile', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 327.15961812675675, 'trend_delta': 0.06, 'final_composite_score': 346.7892, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': 'trip mismatch 30% (+4.7f)'}</td>
       <td>16</td>
       <td>16</td>
       <td>active</td>
@@ -1897,17 +1958,17 @@
       <td>False</td>
       <td>good to yielding-good in places</td>
       <td>Deterministic Plackett-Luce benchmark; uncertainty not estimated</td>
-      <td>0.060280</td>
-      <td>0.066654</td>
-      <td>0.048811</td>
-      <td>0.052409</td>
+      <td>0.065102</td>
+      <td>0.079439</td>
+      <td>0.048821</td>
+      <td>0.052418</td>
       <td>0.060000</td>
       <td>1.51006</td>
-      <td>12.20</td>
-      <td>18.53</td>
-      <td>25.01</td>
-      <td>31.66</td>
-      <td>38.47</td>
+      <td>13.14</td>
+      <td>19.91</td>
+      <td>26.79</td>
+      <td>33.81</td>
+      <td>40.96</td>
       <td>Turf</td>
       <td>Good To Yielding</td>
       <td>Handicap Hurdle</td>
@@ -1923,28 +1984,28 @@
       <td>19.00</td>
       <td>20.68</td>
       <td>4.84</td>
-      <td>25.91</td>
-      <td>24.66</td>
-      <td>22.10</td>
+      <td>28.14</td>
+      <td>26.46</td>
+      <td>22.94</td>
       <td>22.63</td>
-      <td>4.53</td>
+      <td>4.36</td>
       <td>5.26</td>
-      <td>3.86</td>
-      <td>-0.74</td>
-      <td>0.67</td>
-      <td>136.39</td>
+      <td>3.55</td>
+      <td>-0.90</td>
+      <td>0.81</td>
+      <td>148.1</td>
       <td>55.72</td>
-      <td>24.67</td>
-      <td>22.11</td>
-      <td>2.56</td>
-      <td>-0.005</td>
+      <td>23.90</td>
+      <td>20.50</td>
+      <td>3.40</td>
+      <td>-0.073</td>
       <td>100.0</td>
       <td>100.0</td>
       <td>0.557187</td>
       <td>0.148438</td>
       <td>0.8002</td>
       <td>0.8713</td>
-      <td>20.5187</td>
+      <td>20.5143</td>
       <td>1.51006</td>
       <td>5</td>
       <td>326</td>
@@ -2001,10 +2062,10 @@
       <td></td>
       <td>🧱 Course jumping fit 🧠 Model-history +1% (n=4, avg 5.63)</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>19</td>
       <td>True</td>
       <td>5.0</td>
@@ -2019,17 +2080,17 @@
       <td>False</td>
       <td>good to yielding-good in places</td>
       <td>Deterministic Plackett-Luce benchmark; uncertainty not estimated</td>
-      <td>0.045251</td>
-      <td>0.038589</td>
-      <td>0.044193</td>
-      <td>0.048364</td>
+      <td>0.043593</td>
+      <td>0.035539</td>
+      <td>0.044190</td>
+      <td>0.048361</td>
       <td>0.060000</td>
       <td>1.51006</td>
-      <td>9.23</td>
-      <td>14.15</td>
-      <td>19.29</td>
-      <td>24.67</td>
-      <td>30.34</td>
+      <td>8.91</td>
+      <td>13.66</td>
+      <td>18.65</td>
+      <td>23.90</td>
+      <td>29.44</td>
       <td>Turf</td>
       <td>Good To Yielding</td>
       <td>Handicap Hurdle</td>
@@ -2042,31 +2103,31 @@
     <tr>
       <td>17</td>
       <td>Scathach</td>
-      <td>15.00</td>
-      <td>26.83</td>
+      <td>12.00</td>
+      <td>26.82</td>
       <td>3.73</td>
-      <td>20.46</td>
-      <td>20.96</td>
-      <td>23.01</td>
+      <td>17.77</td>
+      <td>18.60</td>
+      <td>21.64</td>
       <td>31.32</td>
-      <td>4.35</td>
-      <td>6.67</td>
-      <td>4.89</td>
-      <td>-2.32</td>
-      <td>-0.54</td>
-      <td>136.39</td>
+      <td>4.62</td>
+      <td>8.33</td>
+      <td>5.63</td>
+      <td>-3.71</td>
+      <td>-1.01</td>
+      <td>148.1</td>
       <td>55.72</td>
-      <td>23.80</td>
-      <td>27.29</td>
-      <td>-3.49</td>
-      <td>-0.444</td>
+      <td>25.17</td>
+      <td>30.80</td>
+      <td>-5.63</td>
+      <td>-0.640</td>
       <td>100.0</td>
       <td>100.0</td>
       <td>0.557187</td>
       <td>0.148438</td>
       <td>0.8002</td>
       <td>0.8713</td>
-      <td>20.5187</td>
+      <td>20.5143</td>
       <td>1.51006</td>
       <td>5</td>
       <td>258</td>
@@ -2076,7 +2137,7 @@
       <td>0.000</td>
       <td>0.0</td>
       <td>2026.11.18-course-surfaces-obstacles-v1</td>
-      <td>258.105456</td>
+      <td>258.129035</td>
       <td>0.0</td>
       <td>0.0</td>
       <td>68.181818</td>
@@ -2100,10 +2161,10 @@
       <td>0.000000</td>
       <td>100.0</td>
       <td>R3 Midfield/Unclear</td>
-      <td>37.5</td>
+      <td>39.2</td>
       <td>14.8</td>
-      <td>44.0</td>
-      <td>70.0</td>
+      <td>46.6</td>
+      <td>73.7</td>
       <td>0.0</td>
       <td>Low</td>
       <td>No strong historic run matched enough of today's known conditions.</td>
@@ -2123,15 +2184,15 @@
       <td></td>
       <td>🧠 Model-history −1% (n=9, avg 4.38)</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>19</td>
       <td>True</td>
       <td>6.0</td>
-      <td>[{'stage': 'base_categories', 'score': 355.4037}, {'stage': 'pre_course_rules', 'score': 355.4037}, {'stage': 'post_course_rules', 'score': 355.4037}, {'stage': 'pre_model_history', 'score': 248.7826}, {'stage': 'post_model_history', 'score': 247.1557}, {'stage': 'post_generic_overlay', 'score': 247.1557}, {'stage': 'recent_trend_refinement', 'trend_delta': 0.0443, 'score': 258.1055}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 258.1055, 'positive_families': [], 'negative_families': [], 'evidence': ''}, {'stage': 'world_context_final', 'score': 258.1055}]</td>
-      <td>{'recent_form_normalized': 0.23666666666666664, 'official_rating_normalized': 0.3654497822654671, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.3212435333142649, 'form': 0.3390645927846187, 'market': 0.10866666666666668, 'connections': 0.3508064516129032, 'raw': 0.6067570049784683}, 'horse': 'Scathach', 'trainer': 'T: R O'Sullivan', 'jockey': 'J: Shane O'Callaghan(3)', 'going_suitability': 0.3255947457892883, 'distance_suitability': 0.27822803906458954, 'class_suitability': 0.0976784237367865, 'suitability_score': 0.3212435333142649, 'form_score': 0.3390645927846187, 'past_perf_score': 0.30011095693241097, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.5440236884027944, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🧠 Model-history −1% (n=9, avg 4.38)'], 'model_hist_n': 9, 'model_hist_avg': 4.38, 'model_hist_mult': 0.9935, 'atr_score_adj': 0.0, 'atr_confidence': 0.0, 'atr_flags': '', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 247.1556504026159, 'trend_delta': 0.0443, 'final_composite_score': 258.1055, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': ''}</td>
+      <td>[{'stage': 'base_categories', 'score': 355.4362}, {'stage': 'pre_course_rules', 'score': 355.4362}, {'stage': 'post_course_rules', 'score': 355.4362}, {'stage': 'pre_model_history', 'score': 248.8053}, {'stage': 'post_model_history', 'score': 247.1782}, {'stage': 'post_generic_overlay', 'score': 247.1782}, {'stage': 'recent_trend_refinement', 'trend_delta': 0.0443, 'score': 258.129}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 258.129, 'positive_families': [], 'negative_families': [], 'evidence': ''}, {'stage': 'world_context_final', 'score': 258.129}]</td>
+      <td>{'recent_form_normalized': 0.23666666666666664, 'official_rating_normalized': 0.3654497822654671, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.3212435333142649, 'form': 0.3390645927846187, 'market': 0.10957575757575759, 'connections': 0.3508064516129032, 'raw': 0.6067570049784683}, 'horse': 'Scathach', 'trainer': 'T: R O'Sullivan', 'jockey': 'J: Shane O'Callaghan(3)', 'going_suitability': 0.3255947457892883, 'distance_suitability': 0.27822803906458954, 'class_suitability': 0.0976784237367865, 'suitability_score': 0.3212435333142649, 'form_score': 0.3390645927846187, 'past_perf_score': 0.30011095693241097, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.5440236884027944, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🧠 Model-history −1% (n=9, avg 4.38)'], 'model_hist_n': 9, 'model_hist_avg': 4.38, 'model_hist_mult': 0.9935, 'atr_score_adj': 0.0, 'atr_confidence': 0.0, 'atr_flags': '', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 247.17822904761297, 'trend_delta': 0.0443, 'final_composite_score': 258.129, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': ''}</td>
       <td>16</td>
       <td>16</td>
       <td>active</td>
@@ -2141,17 +2202,17 @@
       <td>False</td>
       <td>good to yielding-good in places</td>
       <td>Deterministic Plackett-Luce benchmark; uncertainty not estimated</td>
-      <td>0.043460</td>
-      <td>0.048880</td>
-      <td>0.031924</td>
-      <td>0.037277</td>
+      <td>0.046218</td>
+      <td>0.056270</td>
+      <td>0.031926</td>
+      <td>0.037279</td>
       <td>0.044303</td>
       <td>1.51006</td>
-      <td>8.88</td>
-      <td>13.62</td>
-      <td>18.58</td>
-      <td>23.80</td>
-      <td>29.30</td>
+      <td>9.43</td>
+      <td>14.44</td>
+      <td>19.68</td>
+      <td>25.17</td>
+      <td>30.95</td>
       <td>Turf</td>
       <td>Good To Yielding</td>
       <td>Handicap Hurdle</td>
@@ -2167,28 +2228,28 @@
       <td>26.00</td>
       <td>32.39</td>
       <td>3.09</td>
-      <td>35.46</td>
-      <td>34.43</td>
-      <td>32.61</td>
+      <td>38.51</td>
+      <td>36.94</td>
+      <td>33.85</td>
       <td>39.78</td>
-      <td>3.07</td>
+      <td>2.95</td>
       <td>3.85</td>
-      <td>2.82</td>
-      <td>-0.78</td>
-      <td>0.25</td>
-      <td>136.39</td>
+      <td>2.60</td>
+      <td>-0.89</td>
+      <td>0.36</td>
+      <td>148.1</td>
       <td>55.72</td>
-      <td>17.32</td>
-      <td>16.58</td>
-      <td>0.74</td>
-      <td>-0.163</td>
+      <td>16.75</td>
+      <td>15.33</td>
+      <td>1.42</td>
+      <td>-0.227</td>
       <td>100.0</td>
       <td>100.0</td>
       <td>0.557187</td>
       <td>0.148438</td>
       <td>0.8002</td>
       <td>0.8713</td>
-      <td>20.5187</td>
+      <td>20.5143</td>
       <td>1.51006</td>
       <td>5</td>
       <td>207</td>
@@ -2222,10 +2283,10 @@
       <td>0.033821</td>
       <td>100.0</td>
       <td>R4 Weak/Lay</td>
-      <td>23.0</td>
+      <td>23.9</td>
       <td>15.8</td>
-      <td>25.3</td>
-      <td>38.6</td>
+      <td>27.2</td>
+      <td>40.6</td>
       <td>0.0</td>
       <td>Low</td>
       <td>No strong historic run matched enough of today's known conditions.</td>
@@ -2245,10 +2306,10 @@
       <td></td>
       <td>🧠 Model-history +0% (n=7, avg 5.15) context-connection</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>19</td>
       <td>True</td>
       <td>5.0</td>
@@ -2263,17 +2324,17 @@
       <td>False</td>
       <td>good to yielding-good in places</td>
       <td>Deterministic Plackett-Luce benchmark; uncertainty not estimated</td>
-      <td>0.030669</td>
-      <td>0.028200</td>
+      <td>0.029545</td>
+      <td>0.025971</td>
       <td>0.025137</td>
       <td>0.030873</td>
       <td>0.033872</td>
       <td>1.51006</td>
-      <td>6.31</td>
-      <td>9.74</td>
-      <td>13.40</td>
-      <td>17.32</td>
-      <td>21.54</td>
+      <td>6.08</td>
+      <td>9.40</td>
+      <td>12.95</td>
+      <td>16.75</td>
+      <td>20.86</td>
       <td>Turf</td>
       <td>Good To Yielding</td>
       <td>Handicap Hurdle</td>
@@ -2289,28 +2350,28 @@
       <td>151.00</td>
       <td>33.27</td>
       <td>3.01</td>
-      <td>205.95</td>
-      <td>154.61</td>
-      <td>72.13</td>
+      <td>223.63</td>
+      <td>165.91</td>
+      <td>74.87</td>
       <td>41.17</td>
-      <td>1.39</td>
+      <td>1.34</td>
       <td>0.66</td>
-      <td>0.49</td>
-      <td>0.72</td>
-      <td>0.90</td>
-      <td>136.39</td>
+      <td>0.45</td>
+      <td>0.67</td>
+      <td>0.89</td>
+      <td>148.1</td>
       <td>55.72</td>
-      <td>8.15</td>
-      <td>2.87</td>
-      <td>5.27</td>
-      <td>2.619</td>
+      <td>7.87</td>
+      <td>2.66</td>
+      <td>5.21</td>
+      <td>2.457</td>
       <td>100.0</td>
       <td>100.0</td>
       <td>0.557187</td>
       <td>0.148438</td>
       <td>0.8002</td>
       <td>0.8713</td>
-      <td>20.5187</td>
+      <td>20.5143</td>
       <td>1.51006</td>
       <td>5</td>
       <td>200</td>
@@ -2367,10 +2428,10 @@
       <td>💰</td>
       <td>🧠 Model-history +0% (n=9, avg 5.28) context-fitness</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>19</td>
       <td>True</td>
       <td>6.0</td>
@@ -2385,17 +2446,17 @@
       <td>False</td>
       <td>good to yielding-good in places</td>
       <td>Deterministic Plackett-Luce benchmark; uncertainty not estimated</td>
-      <td>0.013864</td>
-      <td>0.004856</td>
-      <td>0.024288</td>
+      <td>0.013356</td>
+      <td>0.004472</td>
+      <td>0.024287</td>
       <td>0.030054</td>
       <td>-0.060000</td>
       <td>1.51006</td>
-      <td>2.88</td>
-      <td>4.47</td>
-      <td>6.24</td>
-      <td>8.15</td>
-      <td>10.24</td>
+      <td>2.78</td>
+      <td>4.31</td>
+      <td>6.02</td>
+      <td>7.87</td>
+      <td>9.90</td>
       <td>Turf</td>
       <td>Good To Yielding</td>
       <td>Handicap Hurdle</td>
@@ -2408,31 +2469,31 @@
     <tr>
       <td>16</td>
       <td>Free A Minute</td>
-      <td>29.00</td>
+      <td>34.00</td>
       <td>37.47</td>
       <td>2.67</td>
-      <td>39.55</td>
-      <td>38.61</td>
-      <td>37.12</td>
+      <td>50.35</td>
+      <td>47.44</td>
+      <td>41.34</td>
       <td>47.98</td>
-      <td>2.69</td>
-      <td>3.45</td>
-      <td>2.53</td>
-      <td>-0.75</td>
-      <td>0.17</td>
-      <td>136.39</td>
+      <td>2.42</td>
+      <td>2.94</td>
+      <td>1.99</td>
+      <td>-0.52</td>
+      <td>0.43</td>
+      <td>148.1</td>
       <td>55.72</td>
-      <td>15.35</td>
-      <td>14.97</td>
-      <td>0.38</td>
-      <td>-0.206</td>
+      <td>13.89</td>
+      <td>11.90</td>
+      <td>1.99</td>
+      <td>-0.122</td>
       <td>100.0</td>
       <td>100.0</td>
       <td>0.557187</td>
       <td>0.148438</td>
       <td>0.8002</td>
       <td>0.8713</td>
-      <td>20.5187</td>
+      <td>20.5143</td>
       <td>1.51006</td>
       <td>5</td>
       <td>167</td>
@@ -2442,7 +2503,7 @@
       <td>0.000</td>
       <td>0.0</td>
       <td>2026.11.18-course-surfaces-obstacles-v1</td>
-      <td>167.121377</td>
+      <td>167.116404</td>
       <td>0.0</td>
       <td>0.0</td>
       <td>29.000000</td>
@@ -2466,10 +2527,10 @@
       <td>0.000000</td>
       <td>100.0</td>
       <td>R4 Weak/Lay</td>
-      <td>13.3</td>
-      <td>11.2</td>
-      <td>16.7</td>
-      <td>17.5</td>
+      <td>12.9</td>
+      <td>14.2</td>
+      <td>15.9</td>
+      <td>16.6</td>
       <td>0.0</td>
       <td>Low</td>
       <td>No strong historic run matched enough of today's known conditions.</td>
@@ -2489,15 +2550,15 @@
       <td></td>
       <td>📘 ATR 🧠 Model-history +1% (n=6, avg 5.05)</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>19</td>
       <td>True</td>
       <td>6.0</td>
-      <td>[{'stage': 'base_categories', 'score': 303.0649}, {'stage': 'pre_course_rules', 'score': 303.0649}, {'stage': 'post_course_rules', 'score': 303.0649}, {'stage': 'pre_model_history', 'score': 156.2451}, {'stage': 'post_model_history', 'score': 157.6617}, {'stage': 'post_generic_overlay', 'score': 157.6617}, {'stage': 'recent_trend_refinement', 'trend_delta': 0.06, 'score': 167.1214}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 167.1214, 'positive_families': [], 'negative_families': [], 'evidence': ''}, {'stage': 'world_context_final', 'score': 167.1214}]</td>
-      <td>{'recent_form_normalized': 0.3575510204081632, 'official_rating_normalized': 0.32310785758170957, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.18301344766856328, 'form': 0.41294271694419826, 'market': 0.085, 'connections': 0.3508064516129032, 'raw': 0.5931978854322048}, 'horse': 'Free A Minute', 'trainer': 'T: Charlie Keegan', 'jockey': 'J: Peter Smithers(5)', 'going_suitability': 0.11942329405851815, 'distance_suitability': 0.14910330380397127, 'class_suitability': 0.0, 'suitability_score': 0.18301344766856328, 'form_score': 0.41294271694419826, 'past_perf_score': 0.23987296098060587, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.4569298840234512, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['📘 ATR', '🧠 Model-history +1% (n=6, avg 5.05)'], 'model_hist_n': 6, 'model_hist_avg': 5.05, 'model_hist_mult': 1.0091, 'atr_score_adj': -0.018, 'atr_confidence': 0.85, 'atr_flags': 'ATR needs more', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 157.66167677317935, 'trend_delta': 0.06, 'final_composite_score': 167.1214, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': ''}</td>
+      <td>[{'stage': 'base_categories', 'score': 303.0559}, {'stage': 'pre_course_rules', 'score': 303.0559}, {'stage': 'post_course_rules', 'score': 303.0559}, {'stage': 'pre_model_history', 'score': 156.2404}, {'stage': 'post_model_history', 'score': 157.657}, {'stage': 'post_generic_overlay', 'score': 157.657}, {'stage': 'recent_trend_refinement', 'trend_delta': 0.06, 'score': 167.1164}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 167.1164, 'positive_families': [], 'negative_families': [], 'evidence': ''}, {'stage': 'world_context_final', 'score': 167.1164}]</td>
+      <td>{'recent_form_normalized': 0.3575510204081632, 'official_rating_normalized': 0.32310785758170957, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.18301344766856328, 'form': 0.41294271694419826, 'market': 0.08474747474747475, 'connections': 0.3508064516129032, 'raw': 0.5931978854322048}, 'horse': 'Free A Minute', 'trainer': 'T: Charlie Keegan', 'jockey': 'J: Peter Smithers(5)', 'going_suitability': 0.11942329405851815, 'distance_suitability': 0.14910330380397127, 'class_suitability': 0.0, 'suitability_score': 0.18301344766856328, 'form_score': 0.41294271694419826, 'past_perf_score': 0.23987296098060587, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.4569298840234512, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['📘 ATR', '🧠 Model-history +1% (n=6, avg 5.05)'], 'model_hist_n': 6, 'model_hist_avg': 5.05, 'model_hist_mult': 1.0091, 'atr_score_adj': -0.018, 'atr_confidence': 0.85, 'atr_flags': 'ATR needs more', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 157.65698499656327, 'trend_delta': 0.06, 'final_composite_score': 167.1164, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': ''}</td>
       <td>16</td>
       <td>16</td>
       <td>active</td>
@@ -2507,17 +2568,17 @@
       <td>False</td>
       <td>good to yielding-good in places</td>
       <td>Deterministic Plackett-Luce benchmark; uncertainty not estimated</td>
-      <td>0.026943</td>
-      <td>0.025283</td>
-      <td>0.020844</td>
-      <td>0.026688</td>
+      <td>0.024190</td>
+      <td>0.019860</td>
+      <td>0.020843</td>
+      <td>0.026687</td>
       <td>0.060000</td>
       <td>1.51006</td>
-      <td>5.55</td>
-      <td>8.60</td>
-      <td>11.85</td>
-      <td>15.35</td>
-      <td>19.14</td>
+      <td>4.99</td>
+      <td>7.74</td>
+      <td>10.70</td>
+      <td>13.89</td>
+      <td>17.37</td>
       <td>Turf</td>
       <td>Good To Yielding</td>
       <td>Handicap Hurdle</td>
@@ -2533,28 +2594,28 @@
       <td>26.00</td>
       <td>38.42</td>
       <td>2.60</td>
-      <td>35.46</td>
-      <td>35.31</td>
-      <td>35.86</td>
+      <td>38.51</td>
+      <td>37.89</td>
+      <td>37.23</td>
       <td>49.56</td>
-      <td>2.79</td>
+      <td>2.69</td>
       <td>3.85</td>
-      <td>2.82</td>
-      <td>-1.06</td>
-      <td>-0.03</td>
-      <td>136.39</td>
+      <td>2.60</td>
+      <td>-1.16</td>
+      <td>0.09</td>
+      <td>148.1</td>
       <td>55.72</td>
-      <td>15.85</td>
-      <td>16.58</td>
-      <td>-0.72</td>
-      <td>-0.324</td>
+      <td>15.33</td>
+      <td>15.33</td>
+      <td>-0.01</td>
+      <td>-0.382</td>
       <td>100.0</td>
       <td>100.0</td>
       <td>0.557187</td>
       <td>0.148438</td>
       <td>0.8002</td>
       <td>0.8713</td>
-      <td>20.5187</td>
+      <td>20.5143</td>
       <td>1.51006</td>
       <td>5</td>
       <td>160</td>
@@ -2588,10 +2649,10 @@
       <td>0.022863</td>
       <td>72.0</td>
       <td>R4 Weak/Lay</td>
-      <td>13.0</td>
+      <td>14.0</td>
       <td>5.9</td>
-      <td>20.1</td>
-      <td>17.0</td>
+      <td>22.0</td>
+      <td>19.0</td>
       <td>0.0</td>
       <td>Low</td>
       <td>No strong historic run matched enough of today's known conditions.</td>
@@ -2611,10 +2672,10 @@
       <td></td>
       <td>🧠 Model-history −1% (n=9, avg 4.93) context-connection</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>19</td>
       <td>True</td>
       <td>6.0</td>
@@ -2629,17 +2690,17 @@
       <td>False</td>
       <td>good to yielding-good in places</td>
       <td>Deterministic Plackett-Luce benchmark; uncertainty not estimated</td>
-      <td>0.027884</td>
-      <td>0.028200</td>
+      <td>0.026863</td>
+      <td>0.025971</td>
       <td>0.020176</td>
       <td>0.026026</td>
       <td>0.060000</td>
       <td>1.51006</td>
-      <td>5.74</td>
-      <td>8.89</td>
-      <td>12.24</td>
-      <td>15.85</td>
-      <td>19.75</td>
+      <td>5.54</td>
+      <td>8.57</td>
+      <td>11.83</td>
+      <td>15.33</td>
+      <td>19.13</td>
       <td>Turf</td>
       <td>Good To Yielding</td>
       <td>Handicap Hurdle</td>
@@ -2652,31 +2713,31 @@
     <tr>
       <td>18</td>
       <td>Fervida</td>
-      <td>23.00</td>
+      <td>29.00</td>
       <td>41.12</td>
       <td>2.43</td>
-      <td>31.37</td>
-      <td>32.13</td>
-      <td>35.27</td>
-      <td>54.13</td>
-      <td>2.83</td>
-      <td>4.35</td>
-      <td>3.19</td>
-      <td>-1.51</td>
-      <td>-0.35</td>
-      <td>136.39</td>
+      <td>42.95</td>
+      <td>42.01</td>
+      <td>40.57</td>
+      <td>54.14</td>
+      <td>2.46</td>
+      <td>3.45</td>
+      <td>2.33</td>
+      <td>-0.98</td>
+      <td>0.14</td>
+      <td>148.1</td>
       <td>55.72</td>
-      <td>16.10</td>
-      <td>18.57</td>
-      <td>-2.47</td>
-      <td>-0.479</td>
+      <td>14.14</td>
+      <td>13.84</td>
+      <td>0.30</td>
+      <td>-0.352</td>
       <td>100.0</td>
       <td>100.0</td>
       <td>0.557187</td>
       <td>0.148438</td>
       <td>0.8002</td>
       <td>0.8713</td>
-      <td>20.5187</td>
+      <td>20.5143</td>
       <td>1.51006</td>
       <td>5</td>
       <td>141</td>
@@ -2686,7 +2747,7 @@
       <td>0.000</td>
       <td>0.0</td>
       <td>2026.11.18-course-surfaces-obstacles-v1</td>
-      <td>140.825440</td>
+      <td>140.816990</td>
       <td>0.0</td>
       <td>0.0</td>
       <td>51.642857</td>
@@ -2710,10 +2771,10 @@
       <td>0.000000</td>
       <td>100.0</td>
       <td>R4 Weak/Lay</td>
-      <td>10.9</td>
+      <td>7.9</td>
       <td>5.2</td>
-      <td>20.5</td>
-      <td>12.2</td>
+      <td>14.9</td>
+      <td>6.0</td>
       <td>0.0</td>
       <td>Low</td>
       <td>No strong historic run matched enough of today's known conditions.</td>
@@ -2733,15 +2794,15 @@
       <td></td>
       <td>🧠 Model-history +1% (n=12, avg 5.37)</td>
       <td>100.0</td>
-      <td>2026.11.18-release-and-settlement-v1+20261118-winter-clear-v1</td>
+      <td>2026.11.18-release-and-settlement-v1+20261203-audit-priorities-v1</td>
       <td>2026.11.18-p4-clear-value-v1</td>
-      <td>20261203_115054</td>
-      <td>2026-12-03 11:50:54</td>
+      <td>20261203_140115</td>
+      <td>2026-12-03 14:01:15</td>
       <td>19</td>
       <td>True</td>
       <td>6.0</td>
-      <td>[{'stage': 'base_categories', 'score': 270.5484}, {'stage': 'pre_course_rules', 'score': 270.5484}, {'stage': 'post_course_rules', 'score': 270.5484}, {'stage': 'pre_model_history', 'score': 142.0379}, {'stage': 'post_model_history', 'score': 142.9262}, {'stage': 'post_generic_overlay', 'score': 142.9262}, {'stage': 'recent_trend_refinement', 'trend_delta': -0.0147, 'score': 140.8254}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 140.8254, 'positive_families': [], 'negative_families': [], 'evidence': ''}, {'stage': 'world_context_final', 'score': 140.8254}]</td>
-      <td>{'recent_form_normalized': 0.14897959183673468, 'official_rating_normalized': 0.2582528891531346, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.1922713981195597, 'form': 0.2854748898911476, 'market': 0.10745454545454546, 'connections': 0.3508064516129032, 'raw': 0.5303008862118657}, 'horse': 'Fervida', 'trainer': 'T: J A Berry', 'jockey': 'J: Charlie O'Dwyer(3)', 'going_suitability': 0.20109585125304302, 'distance_suitability': 0.1647862134444879, 'class_suitability': 0.0, 'suitability_score': 0.1922713981195597, 'form_score': 0.2854748898911476, 'past_perf_score': 0.30315022441677886, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.4670594622815761, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🧠 Model-history +1% (n=12, avg 5.37)'], 'model_hist_n': 12, 'model_hist_avg': 5.37, 'model_hist_mult': 1.0063, 'atr_score_adj': 0.0, 'atr_confidence': 0.0, 'atr_flags': '', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 142.92615327635195, 'trend_delta': -0.0147, 'final_composite_score': 140.8254, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': ''}</td>
+      <td>[{'stage': 'base_categories', 'score': 270.5321}, {'stage': 'pre_course_rules', 'score': 270.5321}, {'stage': 'post_course_rules', 'score': 270.5321}, {'stage': 'pre_model_history', 'score': 142.0294}, {'stage': 'post_model_history', 'score': 142.9176}, {'stage': 'post_generic_overlay', 'score': 142.9176}, {'stage': 'recent_trend_refinement', 'trend_delta': -0.0147, 'score': 140.817}, {'stage': 'world_class_live_context', 'version': '2026.07.26-p4-live-context-v1', 'adjustment_pct': 0.0, 'delta': 0.0, 'score': 140.817, 'positive_families': [], 'negative_families': [], 'evidence': ''}, {'stage': 'world_context_final', 'score': 140.817}]</td>
+      <td>{'recent_form_normalized': 0.14897959183673468, 'official_rating_normalized': 0.2582528891531346, 'class_decay_normalized': 0.5, 'outclassed_penalty_pct': 0, 'fitness_status': 'neutral_pending_validation', 'fitness_component': 0.5, 'category_scores': {'suitability': 0.1922713981195597, 'form': 0.2854748898911476, 'market': 0.107, 'connections': 0.3508064516129032, 'raw': 0.5303008862118657}, 'horse': 'Fervida', 'trainer': 'T: J A Berry', 'jockey': 'J: Charlie O'Dwyer(3)', 'going_suitability': 0.20109585125304302, 'distance_suitability': 0.1647862134444879, 'class_suitability': 0.0, 'suitability_score': 0.1922713981195597, 'form_score': 0.2854748898911476, 'past_perf_score': 0.30315022441677886, 'course_form_score': 0.5, 'trainer_intent_boost': 0.0, 'match_cond_score': 0.4670594622815761, 'track_bias_applied_in_composite': False, 'track_bias_value': 0.0, 'track_bias_tags': ['🧠 Model-history +1% (n=12, avg 5.37)'], 'model_hist_n': 12, 'model_hist_avg': 5.37, 'model_hist_mult': 1.0063, 'atr_score_adj': 0.0, 'atr_confidence': 0.0, 'atr_flags': '', 'handicap_status': 'unknown', 'handicap_evidence': 'insufficient handicap-mark evidence', 'composite_score_pre_save': 142.91757725034444, 'trend_delta': -0.0147, 'final_composite_score': 140.817, 'world_context_adjustment_pct': 0.0, 'world_context_evidence': ''}</td>
       <td>16</td>
       <td>16</td>
       <td>active</td>
@@ -2751,17 +2812,17 @@
       <td>False</td>
       <td>good to yielding-good in places</td>
       <td>Deterministic Plackett-Luce benchmark; uncertainty not estimated</td>
-      <td>0.028350</td>
-      <td>0.031878</td>
-      <td>0.018473</td>
+      <td>0.024647</td>
+      <td>0.023284</td>
+      <td>0.018472</td>
       <td>0.024321</td>
       <td>-0.014698</td>
       <td>1.51006</td>
-      <td>5.84</td>
-      <td>9.03</td>
-      <td>12.44</td>
-      <td>16.10</td>
-      <td>20.05</td>
+      <td>5.08</td>
+      <td>7.89</td>
+      <td>10.89</td>
+      <td>14.14</td>
+      <td>17.67</td>
       <td>Turf</td>
       <td>Good To Yielding</td>
       <td>Handicap Hurdle</td>
