@@ -6828,7 +6828,7 @@
 
     <details id="top-rated-clear-section" class="section-card">
       <summary class="section-title"><span class="section-title-left">🥇 Top Rated Clear <span id="toprated-section-count" class="section-count">0</span></span><span class="section-chevron">▶</span></summary>
-      <div class="section-body"><div class="section-note">Every model-rank-one runner rated at least 75 score points clear is shown here at 80%+ horse and race data. This is a score-led Watch classification; it becomes a bet only when Model100, Raw and the relevant action policy all pass.</div><div class="table-wrap"><table id="toprated-table"><thead><tr><th>Race</th><th>Horse</th><th>Odds</th><th>Result</th><th>Tags</th><th>My List</th></tr></thead><tbody></tbody></table></div><div id="mobile-toprated-list" class="mobile-shortlist-list" aria-label="Mobile Top Rated Clear selections"></div></div>
+      <div class="section-body"><div class="section-note">Top-rated runners appear here when they lead by at least 75 points and both horse and race data are at least 80% complete. Model odds use the same overround as the racecard market. A runner stays on watch until the 100% model, Raw and the selection rules all agree.</div><div class="table-wrap"><table id="toprated-table"><thead><tr><th>Race</th><th>Horse</th><th>Odds</th><th>Result</th><th>Tags</th><th>My List</th></tr></thead><tbody></tbody></table></div><div id="mobile-toprated-list" class="mobile-shortlist-list" aria-label="Mobile Top Rated Clear selections"></div></div>
     </details>
 
     <details id="elo-section" class="section-card section-elo">
@@ -7157,7 +7157,7 @@ tick();if(quotes.length)setInterval(tick,1000);
         <span class="section-chevron">▶</span>
       </summary>
       <div class="section-body">
-        <div class="section-note">Standout-only consensus picks with 75%+ data where Model 100%, Raw Odds, xG and LLM confidence strongly align — or expose a short trap.</div>
+        <div class="section-note">Standout-only consensus picks with 75%+ data where Model 100%, Raw Odds, xG and LLM confidence strongly align — or expose a short trap. The M edge uses the 100% price. The Model column shows the price at the racecard overround when available.</div>
         <div class="table-wrap">
           <table id="model-consensus-table">
             <thead>
@@ -8117,6 +8117,7 @@ window.renderRacingView = async () => {
   const selectionFromEntry = (entry, sourceLabel = "Selection", typeOverride = "") => {
     const tags = tagSet(entry);
     const sourceType = typeOverride || entry?.shortlist_type || sourceLabel || "Selection";
+    const view = cardPriceView(entry);
     const item = {
       id: "",
       race_datetime: String(entry?.race_datetime || ""),
@@ -8127,7 +8128,8 @@ window.renderRacingView = async () => {
       bet_type: defaultBetTypeFor(sourceType, tags),
       bookie_odds: String(entry?.bookie_odds ?? entry?.real_odds ?? entry?.latest_odds ?? entry?.alternative_odds ?? entry?.fav_odds ?? ""),
       raw_odds: String(entry?.raw_odds ?? entry?.alternative_raw_odds ?? ""),
-      model_odds: String(entry?.model_odds ?? entry?.model_100_odds ?? entry?.model_100 ?? entry?.alternative_model_odds ?? ""),
+      model_odds: view.matched ? view.price : String(entry?.model_odds ?? entry?.model_100_odds ?? entry?.model_100 ?? entry?.alternative_model_odds ?? ""),
+      model_price_label: view.shortLabel,
       bf_back_odds: String(entry?.bf_back_odds ?? ""),
       bf_lay_odds: String(entry?.bf_lay_odds ?? ""),
       tags,
@@ -8311,7 +8313,7 @@ window.renderRacingView = async () => {
         <td class="mybets-race-cell" data-label="Race">${racecardRaceLinkHTML(item, `<b>${myBetsEsc(timeFromRaceDT(item.race_datetime))}</b><span class="mybets-sub">${myBetsEsc(item.course)}</span>`, "mybets-race-link")}</td>
         <td class="mybets-horse-cell" data-label="Horse"><b>${racecardHorseLinkHTML(item, item.horse, "mybets-horse-link")}</b></td>
         <td class="mybets-price-cell" data-label="Market Odds"><span class="modern-price-box is-real"><small>Market</small><strong>${myBetsEsc(item.bookie_odds || "-")}</strong></span></td>
-        <td class="mybets-price-cell" data-label="Model Odds"><span class="modern-price-box is-model"><small>Model</small><strong>${myBetsEsc(item.model_odds || "-")}</strong></span></td>
+        <td class="mybets-price-cell" data-label="Model Odds"><span class="modern-price-box is-model"><small>${myBetsEsc(item.model_price_label || "Saved")}</small><strong>${myBetsEsc(item.model_odds || "-")}</strong></span></td>
         <td class="mybets-price-cell" data-label="Raw Odds"><span class="modern-price-box is-raw"><small>Raw</small><strong>${myBetsEsc(item.raw_odds || "-")}</strong></span></td>
         <td class="mybets-result-cell" data-label="Result">${myBetsResultHTML(item)}</td>
         <td class="mybets-tags-cell" data-label="Tags">${shortlistTagsHTML(tags)}</td>
@@ -8528,7 +8530,6 @@ window.renderRacingView = async () => {
 
   const twoLineRow = (entry, tagList, rowClass = "", sourceLabel = "", includeResult = false, resultBeforeTags = false) => {
     const bookie = entry.bookie_odds ?? "-";
-    const model = entry.model_odds ?? entry.model_100_odds ?? entry.model_100 ?? "-";
     const raw = entry.raw_odds ?? "-";
     const source = sourceLabel || entry.shortlist_type || "Selection";
     const tags = `<div class="mobile-evidence-list">${typeBadgeHTML(source)}${mobileEvidenceTagsHTML(tagList, 3)}</div>`;
@@ -8544,7 +8545,7 @@ window.renderRacingView = async () => {
       <td class="mobile-simple-odds">
         <div class="supporting-price-strip">
           <span class="supporting-price-box is-real"><small>Real</small><strong>${escHTML(bookie)}</strong></span>
-          <span class="supporting-price-box is-model"><small>Model</small><strong>${escHTML(model)}</strong></span>
+          ${supportingModelHTML(entry)}
           <span class="supporting-price-box is-raw"><small>Raw</small><strong>${escHTML(raw)}</strong></span>
         </div>
       </td>
@@ -8558,7 +8559,7 @@ window.renderRacingView = async () => {
   const modelEdgeWatchRow = (entry) => {
     const tagList = tagSet(entry);
     const bookie = entry?.bookie_odds ?? "-";
-    const model = entry?.minimum_back_price ?? entry?.model_odds ?? entry?.model_100_odds ?? entry?.model_100 ?? "-";
+    const target = entry?.minimum_back_price ?? entry?.model_odds ?? entry?.model_100_odds ?? entry?.model_100 ?? "-";
     const raw = entry?.raw_odds ?? "-";
     const fair = entry?.market_fair_odds ?? "-";
     const direct = tagList.includes("value");
@@ -8576,14 +8577,14 @@ window.renderRacingView = async () => {
       <td class="mobile-simple-odds">
         <div class="supporting-price-strip">
           <span class="supporting-price-box is-real"><small>Real</small><strong>${escHTML(bookie)}</strong></span>
-          <span class="supporting-price-box is-model"><small>Model</small><strong>${escHTML(model)}</strong></span>
+          ${supportingModelHTML(entry)}
           <span class="supporting-price-box is-raw"><small>Raw</small><strong>${escHTML(raw)}</strong></span>
         </div>
       </td>
       <td class="mobile-simple-tags">
         <div class="model-watch-target">
           <span class="model-watch-status${direct ? " is-direct" : ""}">${direct ? "VALUE NOW" : "PRICE WATCH"}</span>
-          <strong>Back at ${escHTML(model)}+</strong>
+          <strong>Back at ${escHTML(target)}+</strong>
           <small>${escHTML(edgeText)} · Fair ${escHTML(fair)}</small>
           <span>${iconsOnly(tagList)}</span>
         </div>
@@ -8608,7 +8609,7 @@ window.renderRacingView = async () => {
       <td class="mobile-simple-odds">
         <div class="supporting-price-strip">
           <span class="supporting-price-box is-real"><small>Market</small><strong>${escHTML(entry.bookie_odds ?? "-")}</strong></span>
-          <span class="supporting-price-box is-model"><small>Model</small><strong>${escHTML(entry.model_odds ?? "-")}</strong></span>
+          ${supportingModelHTML(entry)}
           <span class="supporting-price-box is-raw"><small>Raw</small><strong>${escHTML(entry.raw_odds ?? "-")}</strong></span>
         </div>
       </td>
@@ -8636,7 +8637,7 @@ window.renderRacingView = async () => {
       <td><div>${racecardHorseLinkHTML(entry, entry.horse)}</div></td>
       <td><div class="supporting-price-strip supporting-price-strip-compact">
         <span class="supporting-price-box is-real"><small>Real</small><strong>${escHTML(entry?.bookie_odds ?? "-")}</strong></span>
-        <span class="supporting-price-box is-model"><small>Model</small><strong>${escHTML(entry?.model_odds ?? entry?.model_100_odds ?? entry?.model_100 ?? "-")}</strong></span>
+        ${supportingModelHTML(entry)}
         <span class="supporting-price-box is-raw"><small>Raw</small><strong>${escHTML(entry?.raw_odds ?? "-")}</strong></span>
       </div></td>
       <td><b>${score}/100</b><br><small>${escHTML(confidence)} confidence</small><br><span class="tag-chip tag-sleeper">🌒 Revival Watch</span></td>
@@ -8719,14 +8720,14 @@ window.renderRacingView = async () => {
 
   const shortlistPriceCompareHTML = (entry) => {
     const market = entry?.bookie_odds ?? entry?.real_odds ?? "-";
-    const model = entry?.model_odds ?? entry?.model_100_odds ?? entry?.model_100 ?? "-";
+    const view = cardPriceView(entry);
     const raw = entry?.raw_odds ?? "";
     const bfBack = entry?.bf_back_odds ?? "";
     const bfLay = entry?.bf_lay_odds ?? "";
     const hasExchange = [bfBack, bfLay].some(v => v !== undefined && v !== null && String(v).trim() && String(v).trim() !== "-");
     return `<div class="shortlist-price-compare">
       <div class="shortlist-price-box"><span>Market</span><strong>${escHTML(market)}</strong></div>
-      <div class="shortlist-price-box is-model"><span>Model</span><strong>${escHTML(model)}</strong></div>
+      <div class="shortlist-price-box is-model"><span>${view.shortLabel}</span><strong>${view.price}</strong></div>
     </div>
     <div class="shortlist-price-support">
       ${raw !== undefined && raw !== null && String(raw).trim() ? `<span title="Uncalibrated model price">Raw ${escHTML(raw)}</span>` : ""}
@@ -8744,14 +8745,15 @@ window.renderRacingView = async () => {
 
   const shortlistRow = (entry, rowClass = "") => {
     const tags = tagSet(entry);
+    const priceEntry = { ...productPriceSource(entry), ...entry };
     return `<tr${rowClass ? ` class="${rowClass}"` : ""}>
       <td data-label="Bet">${typeBadgeHTML(entry.shortlist_type)}</td>
       <td data-label="Race">${shortlistRaceCellHTML(entry)}</td>
       <td data-label="Horse">${racecardHorseLinkHTML(entry, entry.horse, "shortlist-horse-name shortlist-horse-link")}</td>
-      <td data-label="Market vs Model">${shortlistPriceCompareHTML(entry)}</td>
+      <td data-label="Market vs Model">${shortlistPriceCompareHTML(priceEntry)}</td>
       <td data-label="Why">${shortlistEvidenceHTML(entry, tags)}</td>
       <td data-label="Status / Result">${resultBadgeHTML(entry)}</td>
-      <td data-label="My Bets">${myBetButtonHTML(entry, entry.shortlist_type || "Shortlist", entry.shortlist_type || "Shortlist")}</td>
+      <td data-label="My Bets">${myBetButtonHTML(priceEntry, entry.shortlist_type || "Shortlist", entry.shortlist_type || "Shortlist")}</td>
     </tr>`;
   };
 
@@ -8791,15 +8793,16 @@ window.renderRacingView = async () => {
     return `<span class="result-badge ${resultClass(label)}">${label}</span>`;
   };
 
-  // Rendering only. Verified offers and the calibrated model remain the source of advice.
-  const cardPriceView = entry => {
+  // Display only. Never replace the decision engine’s model_odds or minimum_back_price.
+  function cardPriceView(entry) {
     const valid = x => Number.isFinite(Number(x)) && Number(x)>1;
     const fmt = x => valid(x) ? Number(x).toFixed(2) : "—";
     const fallback = entry?.model_odds ?? entry?.model_100_odds ?? entry?.model_100;
     const basis = entry?.card_comparison_status;
     const matched = basis === "Matched" && valid(entry.card_model_odds) && valid(entry.card_odds)
-      && !entry.field_changed_after_model && !entry.non_runner;
-    if (!matched) return {label:"Fair 100%", price:fmt(fallback), detail:""};
+      && entry.input_universe_verified !== false && !entry.field_changed_after_model
+      && !entry.non_runner && !isNonRunner(entry);
+    if (!matched) return {matched:false, label:"Fair 100%", shortLabel:"Fair 100%", price:fmt(fallback), detail:""};
     const card = fmt(entry.card_odds);
     const price = fmt(entry.card_model_odds);
     const both = entry.double_value === true && valid(entry.raw_odds)
@@ -8809,8 +8812,14 @@ window.renderRacingView = async () => {
       : "";
     const detail = '<div class="gm-card-prices"><span>Card ' + card + '</span><span>Market fair ' +
       fmt(entry.market_benchmark_odds) + '</span>' + flag + '</div>';
-    return {label:"Model odds", price, detail};
-  };
+    return {matched:true, label:"Model odds", shortLabel:"Model", price, detail};
+  }
+
+  function supportingModelHTML(entry) {
+    const view = cardPriceView(entry);
+    return '<span class="supporting-price-box is-model"><small>' + view.shortLabel +
+      '</small><strong>' + view.price + '</strong></span>';
+  }
 
   const mainShortlistInlinePricesHTML = (entry) => {
     const market = entry?.bookie_odds ?? entry?.real_odds ?? "-";
@@ -9079,7 +9088,10 @@ window.renderRacingView = async () => {
   const mobileSupportCardHTML = (entry, options = {}) => {
     const resultEntry = findValueResult(entry?.race_datetime, entry?.course, entry?.horse) || entry;
     const market = options.marketOdds ?? resultEntry?.bookie_odds ?? resultEntry?.real_odds ?? entry?.bookie_odds ?? entry?.real_odds ?? "-";
-    const model = options.modelOdds ?? entry?.model_odds ?? entry?.model_100_odds ?? entry?.model_100 ?? "-";
+    // Historical advice carries its own frozen price.
+    const view = options.modelOdds != null
+      ? {label:"Fair 100%", price:options.modelOdds}
+      : cardPriceView(entry);
     const raw = options.rawOdds ?? entry?.raw_odds ?? "-";
     const raceLink = racecardRaceLinkHTML(
       entry,
@@ -9101,7 +9113,7 @@ window.renderRacingView = async () => {
       </div>
       <div class="mobile-card-odds-grid" aria-label="Market and model odds comparison">
         <span class="mobile-card-odds is-market"><small>Real odds</small><strong>${escHTML(market)}</strong></span>
-        <span class="mobile-card-odds is-model"><small>Fair 100%</small><strong>${escHTML(model)}</strong></span>
+        <span class="mobile-card-odds is-model"><small>${view.label}</small><strong>${escHTML(view.price)}</strong></span>
         <span class="mobile-card-odds is-raw"><small>Raw odds</small><strong>${escHTML(raw)}</strong></span>
       </div>
       ${mobileSupportMetricsHTML(options.metrics || [])}
@@ -9599,7 +9611,7 @@ window.renderRacingView = async () => {
       <td>
         <div class="supporting-price-strip supporting-price-strip-compact">
           <span class="supporting-price-box is-real"><small>Real</small><strong>${escHTML(bookie)}</strong></span>
-          <span class="supporting-price-box is-model"><small>Model</small><strong>${escHTML(model)}</strong></span>
+          <span class="supporting-price-box is-model"><small>Fair 100%</small><strong>${escHTML(model)}</strong></span>
           <span class="supporting-price-box is-raw"><small>Raw</small><strong>${escHTML(raw)}</strong></span>
         </div>
         <span class="was-note">Advised: ${escHTML(advisedAt)}</span>
@@ -9621,7 +9633,6 @@ window.renderRacingView = async () => {
   const overlayRow = (entry, tagList, rowClass = "") => {
     const reason = entry.reason ? `<small class='reason'>🧠 ${entry.reason}</small>` : "";
     const bookie = entry.bookie_odds ?? "-";
-    const model  = entry.model_odds ?? entry.model_100_odds ?? entry.model_100 ?? "-";
     const raw    = entry.raw_odds ?? "-";
     const delta  = (entry.rank_delta ?? "");
     const rModel = (entry.rank_model ?? "");
@@ -9637,7 +9648,7 @@ window.renderRacingView = async () => {
       </td>
       <td class="mobile-simple-odds"><div class="supporting-price-strip supporting-price-strip-compact">
         <span class="supporting-price-box is-real"><small>Real</small><strong>${escHTML(bookie)}</strong></span>
-        <span class="supporting-price-box is-model"><small>Model</small><strong>${escHTML(model)}</strong></span>
+        ${supportingModelHTML(entry)}
         <span class="supporting-price-box is-raw"><small>Raw</small><strong>${escHTML(raw)}</strong></span>
       </div></td>
       <td class="overlay-delta-cell" data-label="Rank gap"><strong>${escHTML(delta)}</strong></td>
@@ -9654,13 +9665,34 @@ window.renderRacingView = async () => {
     return Array.isArray(cur) ? cur : [];
   };
 
+  // Some product feeds omit the card columns. Reuse a runner only if the
+  // race, horse and all three source prices identify the same comparison.
+  const productPriceSource = entry => {
+    if (entry.card_comparison_status != null || entry.card_model_odds != null ||
+        entry.field_changed_after_model || entry.input_universe_verified === false ||
+        entry.non_runner || isNonRunner(entry) || !entry.race_datetime || !entry.course) return entry;
+    const horse = entry.horse || entry.favourite;
+    if (!horse) return entry;
+    const runner = valueMap.get(raceKey(entry.race_datetime, entry.course) + "_" + horse);
+    if (!runner || runner.card_comparison_status !== "Matched") return entry;
+    const samePrice = (x, y) => Number.isFinite(Number(x)) && Number(x) > 1 &&
+      Number(x).toFixed(2) === Number(y).toFixed(2);
+    return samePrice(entry.bookie_odds ?? entry.real_odds ?? entry.latest_odds, runner.bookie_odds)
+      && samePrice(entry.model_odds, runner.model_odds) && samePrice(entry.raw_odds, runner.raw_odds)
+      ? runner : entry;
+  };
+
+  const modelPriceText = entry => {
+    const view = cardPriceView(entry);
+    return view.shortLabel + " " + view.price;
+  };
+
   const productOddsHTML = (entry) => {
     const real = entry?.bookie_odds || entry?.latest_odds || "-";
-    const model = entry?.model_odds || entry?.model_100_odds || entry?.model_100 || "-";
     const raw = entry?.raw_odds || "-";
     return `<div class="supporting-price-strip supporting-price-strip-compact">
       <span class="supporting-price-box is-real"><small>Real</small><strong>${escHTML(real)}</strong></span>
-      <span class="supporting-price-box is-model"><small>Model</small><strong>${escHTML(model)}</strong></span>
+      ${supportingModelHTML(productPriceSource(entry))}
       <span class="supporting-price-box is-raw"><small>Raw</small><strong>${escHTML(raw)}</strong></span>
     </div>`;
   };
@@ -9707,7 +9739,10 @@ window.renderRacingView = async () => {
     <td>${productOddsHTML(entry)}</td>
     <td><span class="product-pill product-danger">${Number(entry.vulnerability_score || 0).toFixed(0)}</span></td>
     <td><b>${racecardHorseLinkHTML(entry, entry.alternative) || "-"}</b><span class="product-reason">Model rank ${escHTML(entry.alternative_model_rank || "-")}</span></td>
-    <td><div>Real ${escHTML(entry.alternative_odds || "-")}</div><div>Model ${escHTML(entry.alternative_model_odds || "-")}</div><div>Raw ${escHTML(entry.alternative_raw_odds || "-")}</div></td>
+    <td><div>Real ${escHTML(entry.alternative_odds || "-")}</div><div>${modelPriceText(productPriceSource({
+      race_datetime: entry.race_datetime, course: entry.course, horse: entry.alternative,
+      real_odds: entry.alternative_odds, model_odds: entry.alternative_model_odds, raw_odds: entry.alternative_raw_odds
+    }))}</div><div>Raw ${escHTML(entry.alternative_raw_odds || "-")}</div></td>
     <td><span class="product-reason">${escHTML(entry.reason || "")}</span></td>
   </tr>`;
 
@@ -11232,24 +11267,28 @@ const getShortlistType = (entry) => {
         const legRisk = String(leg.leg_risk || "Medium");
         const legStatus = String(leg.leg_result_status || "pending");
         const vulnerable = leg.vulnerable_favourite || {};
+        const legPriceSource = selection => productPriceSource({
+          ...selection, race_datetime: leg.race_datetime, course: leg.course || leg.meeting_course
+        });
         const vulnNote = vulnerable.is_vulnerable ? `
           <div class="placepot-vuln-note">
             💎 Vulnerable favourite angle: ${vulnerable.runner_number ? `#${escHTML(vulnerable.runner_number)} ` : ""}${racecardHorseLinkHTML({ race_datetime: leg.race_datetime, course: leg.course || leg.meeting_course || "" }, vulnerable.horse) || escHTML(vulnerable.horse || "")}
             ${vulnerable.real_odds ? ` · Real ${escHTML(vulnerable.real_odds)}` : ""}
-            ${vulnerable.model_odds ? ` · Model ${escHTML(vulnerable.model_odds)}` : ""}
+            ${vulnerable.model_odds ? ` · ${modelPriceText(legPriceSource(vulnerable))}` : ""}
             ${vulnerable.raw_odds ? ` · Raw ${escHTML(vulnerable.raw_odds)}` : ""}
           </div>` : "";
 
         const selHtml = sels.length ? sels.map(s => {
           const res = selectionResult(s, leg);
           const placeProb = Number(s.place_probability || 0);
+          const priceSource = legPriceSource(s);
           return `
             <div class="placepot-pick">
               ${runnerNoHTML(s)}
               <div>
                 <span class="placepot-pick-name">${racecardHorseLinkHTML({ race_datetime: leg.race_datetime, course: leg.course || leg.meeting_course || "" }, s.horse, "placepot-horse-link")}</span>
                 <span class="placepot-pick-sub">
-                  ${s.model_score ? `Score ${Number(s.model_score || 0).toFixed(0)} · ` : ""}Real ${escHTML(s.real_odds || "-")} · Model ${escHTML(s.model_odds || "-")} · Raw ${escHTML(s.raw_odds || "-")}${placeProb ? ` · <span class="placepot-prob">Place ${placeProb.toFixed(0)}%</span>` : ""}${s.score_pct ? ` · Top score ${Number(s.score_pct || 0).toFixed(0)}%` : ""}
+                  ${s.model_score ? `Score ${Number(s.model_score || 0).toFixed(0)} · ` : ""}Real ${escHTML(s.real_odds || "-")} · ${modelPriceText(priceSource)} · Raw ${escHTML(s.raw_odds || "-")}${placeProb ? ` · <span class="placepot-prob">Place ${placeProb.toFixed(0)}%</span>` : ""}${s.score_pct ? ` · Top score ${Number(s.score_pct || 0).toFixed(0)}%` : ""}
                   ${res.bfSp ? ` · BF SP ${escHTML(res.bfSp)}` : ""}
                 </span>
               </div>
@@ -11257,6 +11296,7 @@ const getShortlistType = (entry) => {
                 <span class="placepot-score">${Number(s.placepot_score || 0).toFixed(0)}</span>
                 ${placepotResultBadgeHTML(res.status, res.label)}
                 ${myBetButtonHTML({
+                  ...priceSource,
                   race_datetime: leg.race_datetime,
                   course: leg.course || leg.meeting_course || "",
                   horse: s.horse,
