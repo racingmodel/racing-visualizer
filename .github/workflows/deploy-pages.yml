@@ -13,7 +13,7 @@ on:
       - 'race_lab.html'
       - 'index.html'
       - 'AtoZ.html'
-      - '2026-*.html'
+      - '20[0-9][0-9]-*.html'
       - '*.json'
       - '*.csv'
       - 'extra_places.txt'
@@ -67,7 +67,16 @@ jobs:
           cp -f AtoZ.html _site/ 2>/dev/null || true
           cp -f extra_places.txt _site/ 2>/dev/null || true
 
-          cp -f 2026-*.html _site/ 2>/dev/null || true
+          shopt -s nullglob
+          racecards=(20[0-9][0-9]-*.html)
+          if (( ${#racecards[@]} > 0 )); then
+            cp -f -- "${racecards[@]}" _site/
+            for racecard in "${racecards[@]}"; do
+              test -f "_site/$racecard"
+            done
+          fi
+          echo "Racecards copied: ${#racecards[@]}"
+          shopt -u nullglob
 
           cp -f *.json _site/ 2>/dev/null || true
           cp -f *.csv _site/ 2>/dev/null || true
